@@ -1412,9 +1412,10 @@
     try { v.currentTime = clips[0].start; } catch (e) {}
     await seekTo(v, clips[0].start);
 
-    const stream = canvas.captureStream(30);
+    const canvasStream = canvas.captureStream(30);
     const audioTrack = xDest.stream.getAudioTracks()[0];
-    if (audioTrack) stream.addTrack(audioTrack);
+    const tracks = canvasStream.getVideoTracks();
+    const stream = new MediaStream(audioTrack ? tracks.concat([audioTrack]) : tracks);
 
     let rec;
     try {
@@ -1487,7 +1488,8 @@
     await new Promise((r) => setTimeout(r, 260));
     try { rec.stop(); } catch (e) {}
     await stopped;
-    try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    // 캔버스 트랙만 정리한다. 오디오(MediaStreamDestination)는 다음 합치기를 위해 살려 둔다
+    try { tracks.forEach((t) => t.stop()); } catch (e) {}
     xSpeaker.gain.value = 1;
     try { if (wakeLock && wakeLock.release) await wakeLock.release(); } catch (e) {}
     try { canvas.remove(); } catch (e) {}
