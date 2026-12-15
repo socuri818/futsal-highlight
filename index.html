@@ -1081,6 +1081,17 @@
   function getFrameVideo() { if (!frameVideo) frameVideo = hiddenVideo(); return frameVideo; }
   function getMotionVideo() { if (!motionVideo) motionVideo = hiddenVideo(); return motionVideo; }
 
+  // 하드웨어 디코더·디코딩 버퍼를 즉시 비운다 (1GB 영상이면 이게 메모리의 핵심)
+  function releaseVideo(v) {
+    if (!v) return;
+    try { v.pause(); } catch (e) {}
+    try {
+      v.removeAttribute("src");
+      delete v.dataset.srcKey;
+      v.load();
+    } catch (e) {}
+  }
+
   const roiBoxOk = (b) => b && isFinite(b.x) && isFinite(b.y) && isFinite(b.w) && isFinite(b.h) && b.w > 0 && b.h > 0;
 
   function loadRoi() {
@@ -1213,6 +1224,8 @@
         clearTimeout(timer);
         clearTimeout(fallback);
         v.removeEventListener("seeked", grab);
+        // 프레임은 이미 캔버스에 복사됐다 → 임시 <video> 는 바로 해제
+        releaseVideo(v);
         resolve(res);
       };
       v.addEventListener("seeked", grab);
@@ -1426,12 +1439,10 @@
     renderFiles();
     if (state.files.length) {
       syncSelect();
-      if (!el.player.dataset.fid) loadToPlayer(state.files[0], 0);
+      // Step 1 에서는 재생하지 않는다 — 여기서 <video> 를 걸면 1GB 파일의 디코더가
+      // 화면에 보이지도 않는 동안 메모리를 잡고 있게 된다. (Step2/3/4 에서 필요할 때 로드)
     }
     if (state.roi.on) { ensureRoiFrame(); refreshScanBtn(); }
-    if (state.files.some((f) => f.size > 600 * 1024 * 1024)) {
-      toast("아주 큰 영상은 소리 분석이 오래 걸리거나 실패할 수 있어요", true);
-    }
     if (take.some((f) => !f.type || f.type.indexOf("video/") !== 0)) {
       toast("일부 파일의 형식을 브라우저가 읽지 못할 수 있어요");
     }
@@ -1886,40 +1897,399 @@
   });
 
   /* =========================================================
-   * 2) 소리 피크 분석
+   * 초경량 스트리밍 MP4/MOV 오디오 추출기
+   *  - file.slice() 로 최상위 박스 헤더만 점프하며 moov(수 MB)와
+   *    오디오 샘플(10~20MB)만 읽는다. 1GB mdat(영상) 본문은
+   *    단 한 바이트도 메모리로 가져오지 않는다.
+   *  - 오디오 trak 하나만 남긴 작은 MP4(ftyp + moov + mdat)를 다시
+   *    조립해 decodeAudioData 에 넘긴다 → iOS Safari 탭 메모리 상한 회피.
+   *  - co64(64비트 오프셋), moov 가 파일 뒤에 있는 경우, MOV 모두 지원.
    * =======================================================*/
-  let decodeCtx = null;
-  function getDecodeCtx() {
-    if (decodeCtx) return decodeCtx;
-    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    try {
-      // 8kHz 모노 오프라인 컨텍스트로 디코딩 → 13분 영상도 메모리 부담이 적다
-      decodeCtx = new OAC(1, 1, 8000);
-    } catch (e) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      decodeCtx = new AC();
-    }
-    return decodeCtx;
+  const AUDIO_FALLBACK_MAX = 350 * 1024 * 1024;   // 이 이하만 예전 방식(arrayBuffer) 허용
+  const AUDIO_EXTRACT_MAX = 300 * 1024 * 1024;    // 추출할 오디오 샘플 합계 상한
+  const MOOV_MAX = 96 * 1024 * 1024;
+  const audioStats = [];
+
+  function mp4Err(code) {
+    const e = new Error(code);
+    e.code = code;
+    return e;
+  }
+  const rdU16 = (b, o) => ((b[o] << 8) | b[o + 1]) >>> 0;
+  const rdU32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  const rdU64 = (b, o) => rdU32(b, o) * 4294967296 + rdU32(b, o + 4);
+  const rdType = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+
+  async function mp4Slice(file, start, end) {
+    const ab = await readAB(file.slice(start, end));
+    return new Uint8Array(ab);
   }
 
-  async function decodeAudioFile(file) {
-    let ctx = getDecodeCtx();
-    let buf = await file.arrayBuffer();
-    let audio;
-    try {
-      audio = await ctx.decodeAudioData(buf);
-    } catch (e1) {
-      // 오프라인 8kHz 디코딩이 실패하면 일반 컨텍스트로 한 번 더 시도
-      try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        const ac = new AC();
-        audio = await ac.decodeAudioData(await file.arrayBuffer());
-        try { ac.close(); } catch (e) {}
-      } catch (e2) {
-        throw new Error("decode-failed");
+  // Blob.arrayBuffer 가 없는 조금 오래된 WebKit 대비
+  function readAB(blob) {
+    if (blob && typeof blob.arrayBuffer === "function") return blob.arrayBuffer();
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.onerror = () => reject(fr.error || new Error("read-failed"));
+      fr.readAsArrayBuffer(blob);
+    });
+  }
+
+  // 박스 헤더만 보고 목록을 만든다 (본문은 건드리지 않음)
+  function mp4BoxList(b, from, to) {
+    const out = [];
+    let p = from;
+    while (p + 8 <= to) {
+      let size = rdU32(b, p);
+      const type = rdType(b, p + 4);
+      let head = type === "uuid" ? 24 : 8;
+      if (size === 1) { size = rdU64(b, p + 8); head = head === 24 ? 32 : 16; }
+      else if (size === 0) size = to - p;
+      if (size < head || p + size > to) break;      // 깨진 박스 — 여기서 멈춘다
+      out.push({ type: type, start: p, head: head, size: size, body: p + head, end: p + size });
+      p += size;
+    }
+    return out;
+  }
+
+  const MP4_CONTAINERS = { moov: 1, trak: 1, mdia: 1, minf: 1, stbl: 1 };
+  function mp4ParseTree(b, from, to, depth) {
+    const list = mp4BoxList(b, from, to);
+    if (depth > 0) {
+      list.forEach((n) => {
+        if (MP4_CONTAINERS[n.type]) n.children = mp4ParseTree(b, n.body, n.end, depth - 1);
+      });
+    }
+    return list;
+  }
+  function mp4Find(list, type) {
+    if (!list) return null;
+    for (let i = 0; i < list.length; i++) if (list[i].type === type) return list[i];
+    return null;
+  }
+
+  function mp4Join(parts) {
+    let n = 0;
+    for (let i = 0; i < parts.length; i++) n += parts[i].length;
+    const out = new Uint8Array(n);
+    let o = 0;
+    for (let i = 0; i < parts.length; i++) { out.set(parts[i], o); o += parts[i].length; }
+    return out;
+  }
+  function mp4Box(type, payload) {
+    const n = 8 + payload.length;
+    const out = new Uint8Array(n);
+    out[0] = (n >>> 24) & 255; out[1] = (n >>> 16) & 255; out[2] = (n >>> 8) & 255; out[3] = n & 255;
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(payload, 8);
+    return out;
+  }
+  // stco: version/flags(4) + entry_count(4) + 32비트 오프셋들 (새 파일은 4GB 미만이므로 항상 32비트)
+  function mp4Stco(offsets) {
+    const out = new Uint8Array(8 + offsets.length * 4);
+    out[0] = out[1] = out[2] = out[3] = 0;
+    out[4] = (offsets.length >>> 24) & 255; out[5] = (offsets.length >>> 16) & 255;
+    out[6] = (offsets.length >>> 8) & 255; out[7] = offsets.length & 255;
+    for (let i = 0; i < offsets.length; i++) {
+      const v = offsets[i], o = 8 + i * 4;
+      out[o] = (v >>> 24) & 255; out[o + 1] = (v >>> 16) & 255;
+      out[o + 2] = (v >>> 8) & 255; out[o + 3] = v & 255;
+    }
+    return out;
+  }
+
+  // 1GB MP4 에서 오디오 샘플만 뽑아 작은 MP4 Blob 으로 돌려준다
+  async function extractAudioOnlyMp4(file) {
+    const t0 = window.performance && performance.now ? performance.now() : Date.now();
+    const total = file.size || 0;
+    if (total < 1024) throw mp4Err("not-mp4");
+
+    // 1) 최상위 박스 헤더만 점프하며 훑는다 — mdat(영상)은 통째로 건너뛴다
+    const tops = [];
+    let p = 0;
+    while (p + 8 <= total) {
+      const head = await mp4Slice(file, p, Math.min(p + 32, total));
+      if (head.length < 8) break;
+      let size = rdU32(head, 0);
+      const type = rdType(head, 4);
+      let hlen = type === "uuid" ? 24 : 8;
+      if (size === 1) { size = rdU64(head, 8); hlen = hlen === 24 ? 32 : 16; }
+      else if (size === 0) size = total - p;
+      if (size < hlen) break;                          // 깨진 박스 — 더 보지 않는다
+      tops.push({ type: type, start: p, size: size });
+      p += size;
+    }
+    if (!tops.length) throw mp4Err("not-mp4");
+    const ft = tops[0].type;
+    if (ft !== "ftyp" && ft !== "moov" && ft !== "free" && ft !== "skip" && ft !== "wide") {
+      throw mp4Err("not-mp4");                            // WebM·MKV 등
+    }
+    const topOf = (t) => { for (let i = 0; i < tops.length; i++) if (tops[i].type === t) return tops[i]; return null; };
+    const ftypBox = topOf("ftyp");
+    const moovBox = topOf("moov");
+    if (!ftypBox || !moovBox) throw mp4Err("not-mp4");
+    if (moovBox.size > MOOV_MAX) throw mp4Err("big-moov");
+
+    // 2) moov(수 MB)만 통째로 읽어 트랙 구조를 본다
+    const mb = await mp4Slice(file, moovBox.start, moovBox.start + moovBox.size);
+    if (mb.length < moovBox.size) throw mp4Err("bad-moov");
+    const moovNode = mp4ParseTree(mb, 0, mb.length, 8)[0];
+    if (!moovNode || moovNode.type !== "moov") throw mp4Err("bad-moov");
+    const moovKids = moovNode.children || [];
+    const mvhd = mp4Find(moovKids, "mvhd");
+    const traks = moovKids.filter((n) => n.type === "trak");
+    if (!traks.length) throw mp4Err("no-audio");
+
+    // 3) 오디오 트랙(mdia/hdlr === 'soun') 하나만 고른다
+    let audioTrak = null, stbl = null;
+    for (let i = 0; i < traks.length; i++) {
+      const mdia = mp4Find(traks[i].children, "mdia");
+      const hdlr = mdia ? mp4Find(mdia.children, "hdlr") : null;
+      const handler = hdlr && hdlr.body + 12 <= hdlr.end ? rdType(mb, hdlr.body + 8) : "";
+      if (handler !== "soun") continue;
+      const minf = mp4Find(mdia.children, "minf");
+      const st = minf ? mp4Find(minf.children, "stbl") : null;
+      if (!st) continue;
+      audioTrak = traks[i]; stbl = st; break;
+    }
+    if (!audioTrak || !stbl) throw mp4Err("no-audio");
+
+    const stblKids = stbl.children || [];
+    const stsd = mp4Find(stblKids, "stsd");
+    const stscBox = mp4Find(stblKids, "stsc");
+    const stszBox = mp4Find(stblKids, "stsz") || mp4Find(stblKids, "stz2");
+    const stcoBox = mp4Find(stblKids, "stco");
+    const co64Box = mp4Find(stblKids, "co64");
+    const offBox = stcoBox || co64Box;
+    if (!stscBox || !stszBox || !offBox) throw mp4Err("fragmented");
+
+    // 4) stsz / stz2 → 샘플 크기
+    let uniform = 0, count = 0, sizes = null;
+    if (stszBox.type === "stsz") {
+      uniform = rdU32(mb, stszBox.body + 4);
+      count = rdU32(mb, stszBox.body + 8);
+      if (stszBox.body + 12 + (uniform ? 0 : count * 4) > stszBox.end) throw mp4Err("bad-moov");
+      if (!uniform) {
+        sizes = new Uint32Array(count);
+        for (let i = 0; i < count; i++) sizes[i] = rdU32(mb, stszBox.body + 12 + i * 4);
+      }
+    } else {
+      const fieldSize = mb[stszBox.body + 7];
+      count = rdU32(mb, stszBox.body + 8);
+      if (stszBox.body + 12 > stszBox.end) throw mp4Err("bad-moov");
+      sizes = new Uint32Array(count);
+      for (let i = 0; i < count; i++) {
+        if (fieldSize === 4) {
+          const byte = mb[stszBox.body + 12 + (i >> 1)];
+          sizes[i] = i & 1 ? byte & 15 : byte >> 4;
+        } else if (fieldSize === 8) sizes[i] = mb[stszBox.body + 12 + i];
+        else sizes[i] = rdU16(mb, stszBox.body + 12 + i * 2);
       }
     }
-    return audio;
+    if (!count) throw mp4Err("fragmented");                  // moof 로 쪼개진 파일
+
+    // 5) stsc → 청크별 샘플 수
+    const nStsc = rdU32(mb, stscBox.body + 4);
+    if (stscBox.body + 8 + nStsc * 12 > stscBox.end) throw mp4Err("bad-moov");
+    const stsc = [];
+    for (let i = 0; i < nStsc; i++) {
+      const q = stscBox.body + 8 + i * 12;
+      stsc.push([rdU32(mb, q), rdU32(mb, q + 4)]);           // [first_chunk, samples_per_chunk]
+    }
+
+    // 6) stco / co64 → 원본 청크 오프셋
+    const isCo64 = !stcoBox;
+    const nChunk = rdU32(mb, offBox.body + 4);
+    if (offBox.body + 8 + nChunk * (isCo64 ? 8 : 4) > offBox.end) throw mp4Err("bad-moov");
+    const chunkOff = new Array(nChunk);
+    for (let i = 0; i < nChunk; i++) {
+      chunkOff[i] = isCo64 ? rdU64(mb, offBox.body + 8 + i * 8) : rdU32(mb, offBox.body + 8 + i * 4);
+    }
+
+    // 7) 청크별 바이트 길이 = 그 청크에 든 샘플 크기 합
+    const plan = [];
+    let si = 0, audioBytes = 0;
+    for (let c = 1; c <= nChunk && si < count; c++) {
+      let spc = 0;
+      for (let k = stsc.length - 1; k >= 0; k--) { if (stsc[k][0] <= c) { spc = stsc[k][1]; break; } }
+      if (!spc) continue;
+      const nS = Math.min(spc, count - si);
+      let len = 0;
+      if (uniform) len = uniform * nS;
+      else for (let j = 0; j < nS; j++) len += sizes[si + j];
+      const off = chunkOff[c - 1];
+      if (off < 0 || off + len > total) throw mp4Err("bad-chunk");
+      plan.push({ offset: off, len: len });
+      audioBytes += len;
+      si += nS;
+      if (audioBytes > AUDIO_EXTRACT_MAX) throw mp4Err("audio-too-big");
+    }
+    if (!plan.length) throw mp4Err("no-audio");
+
+    // 8) 오디오 청크만 읽는다. 원본에서 이어져 있는 청크는 한 번에 읽고,
+    //    떨어진 청크는 몇 개씩 묶어 동시에 읽어 요청 수를 줄인다
+    const runs = [];
+    const newOff = new Array(plan.length);
+    let newPos = 0, i2 = 0;
+    while (i2 < plan.length) {
+      let j = i2;
+      newOff[i2] = newPos;
+      newPos += plan[i2].len;
+      let end = plan[i2].offset + plan[i2].len;
+      while (j + 1 < plan.length && plan[j + 1].len > 0 &&
+             plan[j + 1].offset === plan[j].offset + plan[j].len) {
+        j++;
+        newOff[j] = newPos;
+        newPos += plan[j].len;
+        end = plan[j].offset + plan[j].len;
+      }
+      if (end > plan[i2].offset) runs.push({ from: plan[i2].offset, to: end });
+      i2 = j + 1;
+    }
+    const dataParts = new Array(runs.length);
+    for (let i = 0; i < runs.length;) {
+      const batch = [];
+      let bytes = 0;
+      while (i < runs.length && batch.length < 16 && (bytes < 8 * 1024 * 1024 || !batch.length)) {
+        batch.push(runs[i]);
+        bytes += runs[i].to - runs[i].from;
+        i++;
+      }
+      const got = await Promise.all(batch.map((r) => mp4Slice(file, r.from, r.to)));
+      for (let k = 0; k < got.length; k++) dataParts[i - batch.length + k] = got[k];
+    }
+
+    // 9) ftyp + (mvhd + 오디오 trak 만 남긴 moov) + (오디오 mdat) 로 재조립
+    const ftypBytes = await mp4Slice(file, ftypBox.start, ftypBox.start + ftypBox.size);
+    function serializeNode(node, offsets) {
+      if (node.type === "stco" || node.type === "co64") return mp4Box("stco", mp4Stco(offsets));
+      if (node.children && (node.type === "trak" || node.type === "mdia" ||
+                            node.type === "minf" || node.type === "stbl")) {
+        return mp4Box(node.type, mp4Join(node.children.map((c) => serializeNode(c, offsets))));
+      }
+      return mb.subarray(node.start, node.end);
+    }
+    const buildMoov = (offsets) => {
+      const kids = [];
+      if (mvhd) kids.push(mb.subarray(mvhd.start, mvhd.end));
+      kids.push(serializeNode(audioTrak, offsets));
+      return mp4Box("moov", mp4Join(kids));
+    };
+    let moovOut = buildMoov(newOff.map(() => 0));
+    for (let pass = 0; pass < 3; pass++) {
+      const base = ftypBytes.length + moovOut.length + 8;   // mdat 본문 시작 위치
+      const next = buildMoov(newOff.map((o) => o + base));
+      if (next.length === moovOut.length) { moovOut = next; break; }
+      moovOut = next;
+    }
+    const mdatHead = new Uint8Array(8);
+    const msize = audioBytes + 8;
+    mdatHead[0] = (msize >>> 24) & 255; mdatHead[1] = (msize >>> 16) & 255;
+    mdatHead[2] = (msize >>> 8) & 255; mdatHead[3] = msize & 255;
+    mdatHead[4] = 109; mdatHead[5] = 100; mdatHead[6] = 97; mdatHead[7] = 116;  // 'mdat'
+
+    let codec = "", sr = 0, ch = 0;
+    if (stsd && stsd.body + 44 <= stsd.end) {
+      const e = stsd.body + 8;                       // 첫 sample entry
+      codec = rdType(mb, e + 4);
+      ch = rdU16(mb, e + 24);
+      sr = rdU32(mb, e + 32) >>> 16;
+    }
+
+    return {
+      blob: new Blob([ftypBytes, moovOut, mdatHead].concat(dataParts), { type: "audio/mp4" }),
+      sourceBytes: total,
+      moovBytes: moovBox.size,
+      audioBytes: audioBytes,
+      chunks: plan.length,
+      calls: dataParts.length,
+      codec: codec,
+      sampleRate: sr,
+      channels: ch,
+      ms: Math.round(((window.performance && performance.now ? performance.now() : Date.now()) - t0))
+    };
+  }
+
+  /* =========================================================
+   * 2) 소리 피크 분석
+   * =======================================================*/
+  function releaseCtx(ctx) {
+    if (!ctx) return;
+    try {
+      const p = typeof ctx.close === "function" ? ctx.close() : null;
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) {}
+  }
+
+  function newDecodeCtx() {
+    // 8kHz 모노 오프라인 컨텍스트 → 13분 영상도 디코딩 버퍼가 50MB 안쪽
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (OAC) { try { return new OAC(1, 1, 8000); } catch (e) {} }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    return new AC();
+  }
+
+  async function decodeWith(ctx, src) {
+    const buf = await readAB(src);
+    return await ctx.decodeAudioData(buf);
+  }
+
+  // 파일 → {audio, release(), stats}. release() 로 AudioBuffer·컨텍스트를 즉시 비운다
+  async function decodeAudioFile(file, onStage) {
+    const now = () => (window.performance && performance.now ? performance.now() : Date.now());
+    const t0 = now();
+    const stats = { name: file.name, input: file.size, method: "extract", extracted: 0 };
+    let extracted = null;
+    if (onStage) onStage("extract");
+    try {
+      extracted = await extractAudioOnlyMp4(file);
+      stats.extracted = extracted.blob.size;
+      stats.audioBytes = extracted.audioBytes;
+      stats.chunks = extracted.chunks;
+      stats.calls = extracted.calls;
+      stats.codec = extracted.codec;
+      stats.extractMs = extracted.ms;
+    } catch (err) {
+      // MP4/MOV 가 아니거나 구조를 읽지 못한 파일 → 350MB 이하만 예전 방식 허용
+      stats.method = "fallback";
+      stats.reason = (err && err.code) || "error";
+      if (file.size > AUDIO_FALLBACK_MAX) throw mp4Err("too-large");   // arrayBuffer() 금지
+    }
+    const src = extracted ? extracted.blob : file;
+    if (onStage) onStage("decode");
+    let ctx = null, audio = null;
+    try {
+      ctx = newDecodeCtx();
+      audio = await decodeWith(ctx, src);
+    } catch (e1) {
+      // 오프라인 8kHz 디코딩 실패 → 작은 파일만 일반 컨텍스트로 한 번 더
+      releaseCtx(ctx);
+      ctx = null;
+      if (src.size > 200 * 1024 * 1024) throw mp4Err("decode-failed");
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        ctx = new AC();
+        audio = await decodeWith(ctx, src);
+      } catch (e2) {
+        releaseCtx(ctx);
+        throw mp4Err("decode-failed");
+      }
+    }
+    stats.decodeMs = Math.round(now() - t0);
+    stats.duration = audio && audio.duration ? +audio.duration.toFixed(2) : 0;
+    stats.rate = audio ? audio.sampleRate : 0;
+    audioStats.push(stats);
+    if (audioStats.length > 20) audioStats.shift();
+    return {
+      audio: audio,
+      stats: stats,
+      release: function () {
+        this.audio = null;
+        releaseCtx(ctx);
+        ctx = null;
+      }
+    };
   }
 
   // 0.5초 창 RMS → 중앙값·MAD 로버스트 기준선 (오디오 단독·골대 결합 공통)
@@ -2054,6 +2424,8 @@
   async function analyzeMotion(file, boxes, onProgress) {
     if (!boxes || !boxes.length) return null;
     const v = getMotionVideo();
+    let cv = null;
+    try {
     if (v.dataset.srcKey !== file.url) {
       v.dataset.srcKey = file.url;
       v.src = file.url;
@@ -2070,7 +2442,7 @@
     const step = dur <= MOTION.shortDur ? MOTION.shortStep : MOTION.longStep;
     const cw = Math.min(MOTION.maxW, vw);
     const ch = Math.max(2, Math.round((cw * vh) / vw));
-    const cv = document.createElement("canvas");
+    cv = document.createElement("canvas");
     cv.width = cw; cv.height = ch;
     const cx = cv.getContext("2d", { alpha: false, willReadFrequently: true });
 
@@ -2137,6 +2509,11 @@
       duration: dur, step: step, times: times, energy: energy, z: zs,
       med: med, sigma: sigma, skipped: skipped, regions: regions.length
     };
+    } finally {
+      // 골대 스캔이 끝나면 <video> 디코더와 프레임 캔버스를 바로 비운다
+      try { if (cv) { cv.width = 1; cv.height = 1; } } catch (e) {}
+      releaseVideo(v);
+    }
   }
 
   // 후보 시각 주변(기본 앞 2.5초 ~ 뒤 1.5초)에서 가장 큰 골대 움직임 z
@@ -2234,6 +2611,16 @@
     if (label) el.scanLab.textContent = label;
   }
 
+  // 소리를 읽지 못한 이유 — 사용자에게 그대로 보여 준다
+  function failReason(code) {
+    if (code === "too-large") return "MP4/MOV가 아니거나 350MB 초과라 안전하게 건너뜀";
+    if (code === "no-audio") return "오디오 트랙이 없음";
+    if (code === "fragmented") return "쪼개 저장된 MP4";
+    if (code === "audio-too-big") return "오디오가 너무 큼";
+    if (code === "not-mp4" || code === "bad-mp4") return "MP4/MOV 형식이 아님";
+    return "소리를 읽지 못함";
+  }
+
   async function scanAll() {
     if (state.busy) return;
     if (!state.files.length) { toast("먼저 쿼터 영상을 등록하세요", true); return; }
@@ -2258,19 +2645,28 @@
 
     for (let i = 0; i < N; i++) {
       const f = state.files[i];
-      setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 소리 분석 중…");
+      setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 준비 중…");
       await nextFrame();
 
-      let audio = null, motion = null;
+      let audio = null, motion = null, decoded = null;
       try {
-        audio = analyzeAudio(await decodeAudioFile(f.file), state.sens);
+        // 1GB MP4 도 오디오(10~20MB)만 떼어내 디코딩한다
+        decoded = await decodeAudioFile(f.file, (stage) => {
+          setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 " +
+            (stage === "extract" ? "오디오만 추첨 중…" : "소리 분석 중…"));
+        });
+        audio = analyzeAudio(decoded.audio, state.sens);
         if (!audio) throw new Error("decode-failed");
-        if (!f.duration && audio.duration) f.duration = audio.duration;
+        if (!f.duration && decoded.audio.duration) f.duration = decoded.audio.duration;
       } catch (err) {
-        failures.push(f.name);
+        failures.push(f.name + (err && err.code ? " (" + failReason(err.code) + ")" : ""));
         setScanProgress((i + 1) / N, (i + 1) + "/" + N + " 쿼터 분석 중…");
         await nextFrame();
         continue;
+      } finally {
+        // AudioBuffer·디코딩 컨텍스트를 바로 비운다 (다음 쿼터 전에 메모리 반환)
+        if (decoded) decoded.release();
+        decoded = null;
       }
 
       if (roiOn) {
@@ -2748,10 +3144,11 @@
       pv.onloadedmetadata = () => {
         clearTimeout(timer);
         const d = isFinite(pv.duration) ? pv.duration : 0;
+        releaseVideo(pv);
         URL.revokeObjectURL(url);
         resolve(d);
       };
-      pv.onerror = () => { clearTimeout(timer); URL.revokeObjectURL(url); resolve(0); };
+      pv.onerror = () => { clearTimeout(timer); releaseVideo(pv); URL.revokeObjectURL(url); resolve(0); };
       pv.src = url;
     });
     if (!probe) {
@@ -2846,6 +3243,9 @@
     state: state,
     scanAll: scanAll,
     exportVideo: exportVideo,
+    extractAudioOnlyMp4: extractAudioOnlyMp4,
+    decodeAudioFile: decodeAudioFile,
+    audioStats: () => JSON.parse(JSON.stringify(audioStats)),
     detectPeaks: detectPeaks,
     analyzeAudio: analyzeAudio,
     audioPeaks: audioPeaks,
