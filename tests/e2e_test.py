@@ -413,21 +413,25 @@ async def run_flow(browser, label, vp, shot_path, out_video):
 
 
 async def main():
+    # FHC_VIEW=desktop|mobile 로 한 화면만 돌릴 수 있다(느린 CI에서 300초 제한을 나눠 쓰려고). 기본은 둘 다.
+    view = os.environ.get('FHC_VIEW', 'both')
     Handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=APP)
     srv = Q(("127.0.0.1", PORT), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     async with async_playwright() as p:
         b = await p.chromium.launch(args=["--no-sandbox", "--autoplay-policy=no-user-gesture-required"])
-        desk = await run_flow(b, 'desktop', {'width': 1280, 'height': 800},
-                              SHOT_DESKTOP,
-                              os.path.join(TEST, 'out-desktop.mp4'))
-        mob = await run_flow(b, 'mobile', {'width': 390, 'height': 844},
-                             SHOT_MOBILE,
-                             os.path.join(TEST, 'out-mobile.mp4'))
+        if view in ('both', 'desktop'):
+            desk = await run_flow(b, 'desktop', {'width': 1280, 'height': 800},
+                                  SHOT_DESKTOP,
+                                  os.path.join(TEST, 'out-desktop.mp4'))
+            results['desktop'] = desk
+        if view in ('both', 'mobile'):
+            mob = await run_flow(b, 'mobile', {'width': 390, 'height': 844},
+                                 SHOT_MOBILE,
+                                 os.path.join(TEST, 'out-mobile.mp4'))
+            results['mobile'] = mob
         await b.close()
     srv.shutdown()
-    results['desktop'] = desk
-    results['mobile'] = mob
     print(json.dumps(results, ensure_ascii=False, indent=2))
 
 asyncio.run(main())
