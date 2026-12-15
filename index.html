@@ -440,7 +440,7 @@
           <div class="prog-lab"><span id="scanLab">준비 중…</span><b id="scanPct">0%</b></div>
           <div class="bar"><i id="scanBar"></i></div>
         </div>
-        <p class="hint" id="scanHint">0.5초 단위 음량(RMS)에서 평균보다 확 튀는 지점을 찾고, 12초 안의 가까운 피크는 하나로 묶습니다.</p>
+        <p class="hint" id="scanHint">0.5초 단위 음량(RMS)의 중앙값을 기준선 삼아 확 튀는 지점(국소 최대)을 찾고, 5초 안의 가까운 피크는 하나로 묶습니다.</p>
       </section>
 
       <!-- 플레이어 -->
@@ -545,10 +545,11 @@
    * =======================================================*/
   const MAX_FILES = 8;
   const SENS = {
-    high:   { k: 1.1, name: "민감" },
-    normal: { k: 1.8, name: "보통" },
-    low:    { k: 2.8, name: "큰 환호만" }
+    high:   { k: 2.5, name: "민감" },
+    normal: { k: 3.5, name: "보통" },
+    low:    { k: 5.2, name: "큰 환호만" }
   };
+  const MERGE_GAP = 5;   // 초 — 이 안의 인접 피크는 한 장면으로 병합
   const LABELS = ["⚽ 골", "🧤 선방", "🎯 나이스", "🔥 하이라이트"];
   const ACCEPT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp)$/i;
 
@@ -956,7 +957,7 @@
     return audio;
   }
 
-  // 0.5초 창 RMS → 평균+표준편차 임계값 → 급상승 구간 → 12초 내 병합
+  // 0.5초 창 RMS → 중앙값·MAD 로버스트 임계값 → 국소 최대 후보 → 5초 내 병합
   function detectPeaks(audio, sensKey) {
     const sr = audio.sampleRate;
     const win = Math.round(sr * 0.5);
@@ -976,42 +977,53 @@
         rms[w] = Math.sqrt(sum / win);
       }
     }
-    // 평균 · 표준편차
-    let sum = 0;
-    for (let w = 0; w < nWin; w++) sum += rms[w];
-    const mean = sum / nWin;
-    let varSum = 0;
-    for (let w = 0; w < nWin; w++) { const d = rms[w] - mean; varSum += d * d; }
-    const std = Math.sqrt(varSum / nWin);
+    // 중앙값(median) · MAD 기반 기준선 — 큰 환호 몇 번에 기준선이 휩쓸리지 않는다
+    const sorted = new Float32Array(rms);
+    sorted.sort();
+    const median = (n) => {
+      const i = n >> 1;
+      return (n % 2) ? sorted[i] : (sorted[i - 1] + sorted[i]) / 2;
+    };
+    const med = median(nWin);
+    const dev = new Float32Array(nWin);
+    for (let w = 0; w < nWin; w++) dev[w] = Math.abs(rms[w] - med);
+    dev.sort();
+    const madS = (dev[(nWin >> 1)] + (nWin > 1 ? dev[((nWin - 1) >> 1)] : dev[0])) / 2;
+    const mad = madS * 1.4826;                       // 표준편차 근사
+    // 조용한 영상에서 mad가 0에 붙는 경우를 막는 바닥값
+    const sigma = Math.max(mad, med * 0.15, 0.004);
     const k = (SENS[sensKey] || SENS.normal).k;
-    const thr = Math.max(mean + k * std, mean * 1.7, 0.0055);
+    const thr = med + k * sigma;
 
-    // 임계값을 넘는 연속 창 = 후보
-    const raw = [];
-    let w = 0;
-    while (w < nWin) {
-      if (rms[w] > thr) {
-        let j = w, peakVal = rms[w], peakIdx = w;
-        while (j < nWin && rms[j] > thr) {
-          if (rms[j] > peakVal) { peakVal = rms[j]; peakIdx = j; }
-          j++;
-        }
-        raw.push({
-          time: w * 0.5 + 0.25,          // 구간 시작(피크가 올라오기 시작한 지점)
-          loud: (peakIdx + 0.5) * 0.5,    // 가장 컸던 지점
-          strength: peakVal
-        });
-        w = j;
-      } else w++;
+    // 두 피크 사이 가장 조용한 지점 (같은 환호가 이어지는지 판단)
+    function valley(a, b) {
+      let m = Infinity;
+      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) if (rms[i] < m) m = rms[i];
+      return m;
     }
-    // 12초 이내 근접 피크 병합 (더 센 쪽 유지)
+
+    // 임계값을 넘는 국소 최대(local peak) = 후보 (0.5초 단발 잡음보다 실제 환호의 정점)
+    const raw = [];
+    for (let w = 0; w < nWin; w++) {
+      if (!(rms[w] > thr)) continue;
+      const l = w > 0 ? rms[w - 1] : -Infinity;
+      const r = w < nWin - 1 ? rms[w + 1] : -Infinity;
+      if (rms[w] >= l && rms[w] >= r) {
+        const t = w * 0.5 + 0.25;                    // 창 중심 시각
+        raw.push({ idx: w, time: t, loud: t, strength: rms[w] });
+      }
+    }
+    // 5초 이내 인접 피크 병합 (가장 큰 피크 기준, 사이 음량이 바닥까지 떨어지면 별개 장면)
     const merged = [];
     raw.forEach((p) => {
       const last = merged[merged.length - 1];
-      if (last && p.time - last.time <= 12) {
+      const near = last && (p.time - last.time) <= MERGE_GAP;
+      if (near && valley(last.idx, p.idx) > thr * 0.45) {
         if (p.strength > last.strength) {
+          last.idx = p.idx;
+          last.time = p.time;
           last.loud = p.loud;
-          last.strength = Math.max(last.strength, p.strength);
+          last.strength = p.strength;
         }
       } else merged.push(p);
     });
