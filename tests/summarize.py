@@ -3,9 +3,16 @@ import json, subprocess, sys, os
 path = sys.argv[1]
 d = json.load(open(path))
 ok_all = True
-keys = ['upload_ok', 'scan_ok', 'q1_peak_ok', 'q2_peak_ok', 'roi_on', 'roi_drag_ok', 'roi_delete_ok',
-        'roi_preset_ok', 'off_scan_ok', 'off_peaks_match', 'off_all_audio_basis', 'off_motion_z_none',
-        'preview_in_range', 'preview_stops_at_end', 'export_ok', 'result_not_empty', 'result_playable', 'download_ok']
+keys = ['upload_ok', 'step1_next_enabled', 'step1_to_step2_ok',
+        'roi_on', 'roi_drag_ok', 'roi_delete_ok', 'roi_preset_ok',
+        'scan_ok', 'auto_step_ok', 'q1_peak_ok', 'q2_peak_ok',
+        'off_scan_ok', 'off_peaks_match', 'off_all_audio_basis', 'off_motion_z_none', 'roi_back_on_ok',
+        'card_slim_ok', 'inline_play_ok', 'inline_card_ok', 'inline_in_range',
+        'inline_closed', 'inline_stops_at_end',
+        'edit_open', 'edit_trim_ok', 'edit_label_ok', 'edit_closed', 'edit_parked',
+        'quarter_play_ok', 'add_ok', 'edit_delete_ok', 'tab_nav_ok', 'to_step4_ok',
+        'export_ok', 'result_not_empty', 'result_playable', 'download_ok',
+        'export2_ok', 'result2_ok']
 
 for name in ('desktop', 'mobile'):
     m = d[name]
@@ -14,25 +21,43 @@ for name in ('desktop', 'mobile'):
     if fails or errs:
         ok_all = False
     print(f"\n[{name}] {'PASS' if not fails and not errs else 'FAIL'}")
-    print(f"  파일: {[f['name'] + ' ' + str(round(f['dur'],1)) + 's' for f in m['files']]}")
-    print(f"  기본 여유 앞뒤: {m['default_pre_post']} → 시험용 {m['pre_post']}")
-    print(f"  피크 Q1 {m['q1_peaks_got']} (실제 {m['q1_peaks_want']}) / Q2 {m['q2_peaks_got']} (실제 {m['q2_peaks_want']})")
-    print(f"  골대 영역: 캔버스 {m.get('roi_canvas_size')} · 드래그 {m.get('roi_drag2')} · 삭제 후 {m.get('roi_after_delete')} · 자동배치 {m.get('roi_preset')}")
+    print(f"  탭: {m.get('tabs')} · 처음 단계 {m.get('step_initial')} 패널 {m.get('panels_initial')}"
+          f" · 다음버튼 비활성 {m.get('step1_next_disabled')}")
+    print(f"  파일: {[f['name'] + ' ' + str(round(f['dur'],1)) + 's' for f in m['files']]}"
+          f" · 탭1 배지 '{m.get('tab1_badge')}'")
+    print(f"  Step1 → Step2: 단계 {m.get('after_next_step')} 패널 {m.get('after_next_panels')}"
+          f" · 여유 {m['default_pre_post']} → {m['pre_post']}")
+    print(f"  골대 영역: 캔버스 {m.get('roi_canvas_size')} · 드래그 {m.get('roi_drag2')}"
+          f" · 삭제 후 {m.get('roi_after_delete')} · 자동배치 {m.get('roi_preset')}")
     print(f"  버튼 라벨: OFF '{m.get('roi_off_label')}' → ON '{m.get('roi_on_label')}'")
+    print(f"  스캔 → 자동 이동: 단계 {m.get('auto_step_after_scan')} (탭2 '{m.get('tab2_badge')}' 탭3 '{m.get('tab3_badge')}')")
+    print(f"  3단계 요약: {m.get('cand_note')}")
     print(f"  근거 배지: {m.get('basis_counts')} · DOM {m.get('clip_badges_dom')}")
-    print(f"  토글 OFF 재분석: 피크 {m.get('off_peaks')} 일치={m.get('off_peaks_match')} · 전부 audio={m.get('off_all_audio_basis')} · motionZ 없음={m.get('off_motion_z_none')}")
-    print(f"  후보 {len(m['clips'])}개: " + ", ".join(f"{c['label']}@{c['start']}-{c['end']}" for c in m['clips']))
-    print(f"  미리보기: 시작 {m['preview']['clip_start']}s → 재생위치 {m['preview']['player_time']}s, 구간끝 정지={m['preview_stops_at_end']}, 배지 '{m['preview_badge']}'")
-    print(f"  구간 조정: {m['trim']}")
-    print(f"  수동 추가: {m['manual_add']} / 삭제 후 {m['after_manual_delete']}개")
-    print(f"  선택 해제 {m['selnone_included']} → 전체 선택 {m['selall_included']}")
-    print(f"  합치기: 계획 {m['export_planned_sec']}초 → 결과 {m['result']}")
+    print(f"  토글 OFF 재분석: 피크 {m.get('off_peaks')} 일치={m.get('off_peaks_match')}"
+          f" · 전부 audio={m.get('off_all_audio_basis')} · motionZ 없음={m.get('off_motion_z_none')}"
+          f" · 다시 ON {m.get('roi_back_on_clips')}개")
+    print(f"  피크 Q1 {m.get('q1_peaks_got')} (실제 {m.get('q1_peaks_want')}) /"
+          f" Q2 {m.get('q2_peaks_got')} (실제 {m.get('q2_peaks_want')})")
+    print(f"  후보 {len(m.get('clips', []))}개: "
+          + ", ".join(f"{c['label']}@{c['start']}-{c['end']}" for c in m.get('clips', [])))
+    print(f"  슬림 카드: {m.get('card_slim')}")
+    print(f"  인라인 재생: 카드 {m.get('inline_card')} · {m.get('inline')} · 배지 '{m.get('inline_badge')}'")
+    print(f"  편집 시트: 열림 {m.get('edit_open')} 슬롯 {m.get('edit_shell_slot')} · 제목 '{m.get('edit_title')}'")
+    print(f"  구간 조정: {m.get('edit_trim')} · 길이 표시 '{m.get('edit_len_text')}'")
+    print(f"  라벨: {m.get('edit_label_state')} / on {m.get('edit_label_on')}"
+          f" · 카드 반영 '{m.get('card_label_after_edit')}'")
+    print(f"  직접 추가: {m.get('add_result')} · 시트 닫힘 {m.get('add_sheet_closed')} · 단계 {m.get('add_step')}")
+    print(f"  쿼터 카드 ▶ 시트: {m.get('quarter_play_sheet')} (쿼터 {m.get('quarter_play_q')})")
+    print(f"  삭제 후 {m.get('after_manual_delete')}개 · 탭 이동 {m.get('tab_nav')}")
+    print(f"  합치기: 계획 {m.get('export_planned_sec')}초 요약 {m.get('export_summary')}"
+          f" → 결과 {m.get('result')}")
+    print(f"  2회차 합치기: {m.get('result2')} (중간에 결과 숨김 {m.get('result_hidden_during_2nd')})")
     print(f"  콘솔 에러: {errs if errs else '0건'}")
     if fails:
         print(f"  실패 항목: {fails}")
 
 for f in ('out-desktop.mp4', 'out-mobile.mp4'):
-    p = os.path.join(os.environ.get('FHC_TEST', '/tmp/futsal-test'), f)
+    p = os.path.join(os.environ.get('FHC_TEST', '/workspace/tmp-fh/e2e'), f)
     if os.path.exists(p):
         print(f"\nffprobe {f} ({os.path.getsize(p)} bytes)")
         print(subprocess.run(['ffprobe', '-v', 'error', '-show_entries',

@@ -42,6 +42,9 @@ async def clips(pg):
 
 
 async def scan(pg, sens):
+    # 단계별 탭 UI — 2단계(분석)로 돌아간 뒤 감도·스캔 버튼을 누른다
+    await pg.click('.tab[data-go="2"]')
+    await pg.wait_for_timeout(150)
     await pg.click(f'[data-sens="{sens}"]')
     await pg.wait_for_timeout(100)
     t0 = asyncio.get_event_loop().time()
@@ -97,7 +100,9 @@ async def main():
         # 1) 골대 토글 OFF — 기존 오디오 단독 분석 (기준)
         out['audio_only'] = await scan(pg, 'normal')
 
-        # 2) 골대 토글 ON — 첫 프레임 + 박스 그리기
+        # 2) 골대 토글 ON — 첫 프레임 + 박스 그리기 (2단계 화면으로 이동)
+        await pg.click('.tab[data-go="2"]')
+        await pg.wait_for_timeout(150)
         await pg.click('.roi-head .switch')
         out['roi_on'] = await wait_for(pg, "__fhc.state.roi.on===true && !document.getElementById('roiStage').hidden && document.getElementById('roiCanvas').width>320")
         out['roi_canvas'] = await pg.evaluate("(()=>{const c=document.getElementById('roiCanvas');return {w:c.width,h:c.height,shown:!document.getElementById('roiStage').hidden}})()")
@@ -166,6 +171,8 @@ async def main():
         out['roi_low'] = await scan(pg, 'low')
 
         # 4) 토글 OFF → 기존 오디오 단독과 동일한지
+        await pg.click('.tab[data-go="2"]')
+        await pg.wait_for_timeout(150)
         await pg.click('.roi-head .switch')
         await wait_for(pg, "__fhc.state.roi.on===false")
         out['roi_off_again'] = await scan(pg, 'normal')

@@ -72,6 +72,8 @@ async def main():
 
         out['ui'] = {}
         for sens in ('normal', 'high', 'low'):
+            await pg.click('.tab[data-go="2"]')  # 단계별 탭 UI: 분석 단계로
+            await pg.wait_for_timeout(150)
             await pg.click(f'[data-sens="{sens}"]')
             await pg.wait_for_timeout(120)
             await pg.click('#scanBtn')

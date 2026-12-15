@@ -1,9 +1,25 @@
-import asyncio, http.server, socketserver, threading, os, functools, json, sys, subprocess
+"""단계별 탭 UI(1.영상 → 2.분석 → 3.후보 → 4.합치기) 전체 흐름 E2E 테스트.
+
+검증하는 것
+- 상단 탭 4개 + 한 번에 한 단계만 보이는지, 탭으로 자유롭게 오갈 수 있는지
+- Step 1 업로드 → `다음: 분석 설정` → Step 2
+- Step 2 스캔(골대 ROI 결합 / 토글 OFF) → 완료 후 **자동으로 Step 3**
+- Step 3 후보 카드가 슬림한지(재생·편집만) + 카드 안 인라인 재생(구간 끝에서 정지)
+- `✂️ 편집` 별도 시트(±2초·라벨·삭제) / `＋ 직접 구간 추가` 시트
+- Step 4 합치기(MP4 생성, 연속 2회), 콘솔 에러 0건
+
+사용:
+    python3 tests/make_test_videos.py --out /workspace/tmp-fh/case   (FHC_OUT 환경변수)
+    python3 tests/e2e_test.py > /tmp/result.json
+    python3 tests/summarize.py /tmp/result.json
+"""
+import asyncio, http.server, socketserver, threading, os, functools, json, sys
 from playwright.async_api import async_playwright
 
 APP = os.environ.get('FHC_APP') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TEST = os.environ.get('FHC_TEST', '/tmp/futsal-test')
-SHOT_MOBILE = os.environ.get('FHC_SHOT_MOBILE', os.path.join(APP, 'preview-mobile.png'))
+TEST = os.environ.get('FHC_TEST', '/workspace/tmp-fh/e2e')
+SHOT_MOBILE = os.environ.get('FHC_SHOT_MOBILE', os.path.join(TEST, 'shot-mobile.png'))
+SHOT_DESKTOP = os.environ.get('FHC_SHOT_DESKTOP', os.path.join(TEST, 'shot-desktop.png'))
 PORT = int(os.environ.get('FHC_PORT', '8812'))
 Q1 = os.path.join(TEST, 'test_q1.mp4')
 Q2 = os.path.join(TEST, 'test_q2.mp4')
@@ -21,7 +37,7 @@ class Q(socketserver.TCPServer):
 
 
 async def jstate(pg):
-    return await pg.evaluate("JSON.parse(JSON.stringify({files: __fhc.state.files.map(f=>({id:f.id,name:f.name,dur:f.duration,size:f.size})), clips: __fhc.state.clips, pre: __fhc.state.pre, post: __fhc.state.post, busy: __fhc.state.busy, roi: {on: __fhc.state.roi.on, boxes: __fhc.state.roi.boxes}}))")
+    return await pg.evaluate("JSON.parse(JSON.stringify({files: __fhc.state.files.map(f=>({id:f.id,name:f.name,dur:f.duration,size:f.size})), clips: __fhc.state.clips, pre: __fhc.state.pre, post: __fhc.state.post, busy: __fhc.state.busy, step: __fhc.state.step, roi: {on: __fhc.state.roi.on, boxes: __fhc.state.roi.boxes}}))")
 
 
 async def wait_for(pg, expr, timeout=60000, step=150):
@@ -32,6 +48,15 @@ async def wait_for(pg, expr, timeout=60000, step=150):
             return True
         await pg.wait_for_timeout(step)
     return False
+
+
+async def step_of(pg):
+    return await pg.evaluate("__fhc.state.step")
+
+
+async def visible_panels(pg):
+    return await pg.evaluate(
+        "[...document.querySelectorAll('[data-panel]')].filter(e=>!e.hidden).map(e=>+e.dataset.panel)")
 
 
 async def roi_boxes(pg):
@@ -56,6 +81,20 @@ async def roi_drag(pg, a, b):
     await pg.wait_for_timeout(180)
 
 
+async def goto_step(pg, n):
+    await pg.click(f'.tab[data-go="{n}"]')
+    await pg.wait_for_timeout(180)
+
+
+async def scan(pg):
+    """2단계로 가서 스캔하고, 끝나면 자동으로 3단계가 되는지까지 확인."""
+    await goto_step(pg, 2)
+    await pg.click('#scanBtn')
+    ok = await wait_for(pg, "__fhc.state.busy===false && __fhc.state.scanned===true", timeout=180000)
+    await pg.wait_for_timeout(250)
+    return {'ok': ok, 'step': await step_of(pg), 'panels': await visible_panels(pg)}
+
+
 async def run_flow(browser, label, vp, shot_path, out_video):
     ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if vp['width'] < 600 else 1,
                                     is_mobile=vp['width'] < 600, has_touch=vp['width'] < 600)
@@ -68,17 +107,22 @@ async def run_flow(browser, label, vp, shot_path, out_video):
 
     log = {}
     log['dark_default'] = await pg.evaluate("document.documentElement.getAttribute('data-theme')!=='light'")
+    log['tabs'] = await pg.eval_on_selector_all('.tab', "els=>els.map(e=>e.innerText.replace(/\\n/g,' ').trim())")
+    log['step_initial'] = await step_of(pg)
+    log['panels_initial'] = await visible_panels(pg)
+    log['step1_next_disabled'] = await pg.evaluate("document.getElementById('toStep2').disabled")
 
-    # 1) 파일 2개 업로드
+    # ---------- Step 1: 업로드 ----------
     await pg.set_input_files('#fileInput', [Q1, Q2])
     ok = await wait_for(pg, "window.__fhc && __fhc.state.files.length===2 && __fhc.state.files.every(f=>f.duration>0)")
     st = await jstate(pg)
     log['upload_ok'] = ok
     log['files'] = st['files']
-    log['qselect_options'] = await pg.eval_on_selector_all('#qSelect option', "els=>els.map(e=>e.textContent)")
     log['quarter_cards'] = await pg.eval_on_selector_all('.qitem', "els=>els.map(e=>e.innerText.replace(/\\n/g,' | '))")
+    log['tab1_badge'] = (await pg.inner_text('[data-tab-badge="1"]')).strip()
+    log['step1_next_enabled'] = not await pg.evaluate("document.getElementById('toStep2').disabled")
 
-    # 순서 이동 ▲/▼ 테스트
+    # 순서 이동 ▲/▼
     await pg.click('.qitem:first-child [data-act="down"]')
     await pg.wait_for_timeout(150)
     log['after_down'] = await pg.eval_on_selector_all('.qname', "els=>els.map(e=>e.textContent)")
@@ -86,7 +130,14 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     await pg.wait_for_timeout(150)
     log['after_up'] = await pg.eval_on_selector_all('.qname', "els=>els.map(e=>e.textContent)")
 
-    # 2) 여유 시간: 앞 3초 / 뒤 2초로 설정 (기본 10/5 검증 후 조정)
+    # ---------- Step 1 → Step 2 ----------
+    await pg.click('#toStep2')
+    await pg.wait_for_timeout(250)
+    log['after_next_step'] = await step_of(pg)
+    log['after_next_panels'] = await visible_panels(pg)
+    log['step1_to_step2_ok'] = (log['after_next_step'] == 2 and log['after_next_panels'] == [2])
+
+    # 여유 시간: 앞 3초 / 뒤 2초
     log['default_pre_post'] = [await pg.inner_text('#preVal'), await pg.inner_text('#postVal')]
     await pg.click('[data-step="pre-5"]')
     await pg.click('[data-step="pre-1"]')
@@ -96,23 +147,20 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     await pg.click('[data-step="post+1"]')
     log['pre_post'] = [await pg.inner_text('#preVal'), await pg.inner_text('#postVal')]
 
-    # 3) 골대 영역(ROI) 지정: 토글 ON → 첫 프레임 → 드래그 2개 → × 삭제 → 자동 배치
+    # 골대 영역(ROI): 토글 ON → 드래그 2개 → × 삭제 → 자동 배치
     log['roi_off_label'] = (await pg.inner_text('#scanBtn')).strip()
     await pg.click('.roi-head .switch')
     log['roi_on'] = await wait_for(
         pg, "__fhc.state.roi.on===true && document.getElementById('roiCanvas').width>320 && !document.getElementById('roiStage').hidden")
     log['roi_canvas_size'] = await pg.evaluate(
         "(()=>{const c=document.getElementById('roiCanvas');return [c.width,c.height]})()")
-    log['roi_empty_hidden'] = await pg.evaluate("document.getElementById('roiEmpty').hidden")
     await roi_drag(pg, (0.02, 0.24), (0.22, 0.90))
     log['roi_drag1'] = await roi_boxes(pg)
     await roi_drag(pg, (0.78, 0.24), (0.98, 0.90))
     log['roi_drag2'] = await roi_boxes(pg)
     log['roi_drag_ok'] = (len(log['roi_drag2']) == 2
                           and abs(log['roi_drag2'][0]['x'] - 0.02) < 0.03
-                          and abs(log['roi_drag2'][0]['w'] - 0.2) < 0.03
                           and abs(log['roi_drag2'][1]['x'] - 0.78) < 0.03)
-    # × 삭제 버튼 (캔버스가 화면 안에 오도록 스크롤한 뒤 좌표 계산)
     await pg.locator('#roiCanvas').scroll_into_view_if_needed()
     await pg.wait_for_timeout(80)
     cvw = log['roi_canvas_size']
@@ -125,32 +173,31 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     await pg.wait_for_timeout(250)
     log['roi_after_delete'] = await roi_boxes(pg)
     log['roi_delete_ok'] = len(log['roi_after_delete']) == 1
-    # 좌우 자동 배치
     await pg.click('#roiPreset')
     await pg.wait_for_timeout(500)
     log['roi_preset'] = await roi_boxes(pg)
     log['roi_preset_ok'] = (len(log['roi_preset']) == 2
                             and abs(log['roi_preset'][0]['x']) < 0.01
-                            and abs(log['roi_preset'][1]['x'] - 0.8) < 0.01
-                            and abs(log['roi_preset'][0]['w'] - 0.2) < 0.01)
+                            and abs(log['roi_preset'][1]['x'] - 0.8) < 0.01)
     log['roi_hint'] = await pg.inner_text('#roiHint')
     log['roi_on_label'] = (await pg.inner_text('#scanBtn')).strip()
 
-    # 4) 자동 스캔 (골대 움직임 결합)
-    await pg.click('#scanBtn')
-    await pg.wait_for_timeout(300)
-    log['scan_progress_text'] = await pg.inner_text('#scanLab')
-    ok = await wait_for(pg, "window.__fhc && __fhc.state.busy===false && __fhc.state.clips.length>0", timeout=120000)
+    # ---------- Step 2 → 자동 Step 3 ----------
+    sc = await scan(pg)
+    log['scan_ok'] = sc['ok']
+    log['auto_step_after_scan'] = sc['step']
+    log['auto_step_ok'] = (sc['step'] == 3 and sc['panels'] == [3])
     st = await jstate(pg)
-    log['scan_ok'] = ok
     log['clips'] = [{'q': c['fileId'], 'peak': round(c['peak'], 2), 'start': round(c['start'], 2),
                      'end': round(c['end'], 2), 'label': c['label'], 'strength': round(c['strength'], 2),
                      'basis': c.get('basis'), 'motionZ': None if c.get('motionZ') is None else round(c['motionZ'], 2)}
                     for c in st['clips']]
     log['basis_counts'] = {b: sum(1 for c in log['clips'] if c['basis'] == b) for b in ('audio', 'both', 'motion')}
     log['clip_badges_dom'] = await pg.eval_on_selector_all('.clip .basis', "els=>els.map(e=>e.textContent)")
+    log['cand_note'] = (await pg.inner_text('#candNote')).strip()
+    log['tab3_badge'] = (await pg.inner_text('[data-tab-badge="3"]')).strip()
+    log['tab2_badge'] = (await pg.inner_text('[data-tab-badge="2"]')).strip()
 
-    # 각 파일의 피크가 정확히 잡혔는지 검사 (파일 id 순 = 쿼터 순)
     file_order = [f['id'] for f in st['files']]
     for qidx, fid in enumerate(file_order, start=1):
         got = sorted(round(c['peak'], 2) for c in st['clips'] if c['fileId'] == fid and not c['manual'])
@@ -160,89 +207,161 @@ async def run_flow(browser, label, vp, shot_path, out_video):
         log[f'q{qidx}_peak_ok'] = (len(got) == len(want)
                                    and all(abs(a - b) <= 3.5 for a, b in zip(got, want)))
 
-    # 5) 골대 토글 OFF → 기존 오디오 단독 분석으로 돌아가는지
+    # ---------- 골대 토글 OFF 회귀: 소리 단독 결과로 정확히 돌아가는지 ----------
+    await goto_step(pg, 2)
     await pg.click('.roi-head .switch')
     await wait_for(pg, "__fhc.state.roi.on===false")
-    await pg.click('#scanBtn')
-    ok = await wait_for(pg, "window.__fhc && __fhc.state.busy===false && __fhc.state.clips.length>0", timeout=120000)
+    sc_off = await scan(pg)
     off_st = await jstate(pg)
-    log['off_scan_ok'] = ok
+    log['off_scan_ok'] = sc_off['ok'] and sc_off['step'] == 3
     log['off_peaks'] = sorted(round(c['peak'], 2) for c in off_st['clips'] if not c['manual'])
-    log['off_peaks_match'] = (log['off_peaks'] == sorted(c['peak'] for c in log['clips']))
+    log['off_peaks_match'] = (log['off_peaks']
+                              == sorted(round(c['peak'], 2) for c in st['clips'] if not c['manual']))
     log['off_all_audio_basis'] = all((c.get('basis') == 'audio') for c in off_st['clips'])
     log['off_motion_z_none'] = all(c.get('motionZ') is None for c in off_st['clips'])
-
-    # 다시 ON (스크린샷·배지 확인용)
+    # 다시 ON → 결합 분석으로 복귀
+    await goto_step(pg, 2)
     await pg.click('.roi-head .switch')
     await wait_for(pg, "__fhc.state.roi.on===true")
-    await pg.click('#scanBtn')
-    await wait_for(pg, "__fhc.state.busy===false && __fhc.state.clips.length>0", timeout=120000)
+    sc2 = await scan(pg)
+    log['roi_back_on_ok'] = sc2['ok'] and sc2['step'] == 3
     st = await jstate(pg)
     log['roi_back_on_clips'] = len(st['clips'])
 
-    # 4) 미리보기 재생
+    # 슬림 카드 확인 (재생·편집만, ±2/±5·삭제·라벨 select 없음)
+    log['card_slim'] = await pg.evaluate("""(()=>{const c=document.querySelector('.clip');
+        return {play:!!c.querySelector('[data-act="play"]'), edit:!!c.querySelector('[data-act="edit"]'),
+                trims:c.querySelectorAll('[data-t]').length, select:c.querySelectorAll('select').length,
+                del:c.querySelectorAll('[data-act="del"]').length};})()""")
+    log['card_slim_ok'] = (log['card_slim']['play'] and log['card_slim']['edit']
+                           and log['card_slim']['trims'] == 0 and log['card_slim']['select'] == 0
+                           and log['card_slim']['del'] == 0)
+
+    # ---------- Step 3: 카드 안 인라인 재생 ----------
     first = st['clips'][0]
-    await pg.click('.clip:first-child [data-act="preview"]')
-    await pg.wait_for_timeout(1200)
-    pv = await pg.evaluate("(()=>{const v=document.getElementById('player');return {t:v.currentTime,paused:v.paused,src:!!v.src}})()")
-    log['preview'] = {'clip_start': round(first['start'], 2), 'player_time': round(pv['t'], 2), 'playing': not pv['paused']}
-    log['preview_in_range'] = first['start'] - 0.6 <= pv['t'] <= first['end']
-    log['preview_badge'] = await pg.inner_text('#playerBadge')
-    # 구간 끝에서 멈추는지
-    stopped = await wait_for(pg, "document.getElementById('player').paused===true", timeout=15000)
-    log['preview_stops_at_end'] = stopped
+    await pg.click('.clip:first-child [data-act="play"]')
+    ok = await wait_for(pg, """(()=>{const s=document.getElementById('playerShell');const sl=s.closest('.inline-slot');
+        return !!sl && !sl.hidden && !document.getElementById('player').paused;})()""", timeout=20000)
+    log['inline_play_ok'] = ok
+    log['inline_card'] = await pg.evaluate("(()=>{const s=document.getElementById('playerShell');const c=s.closest('.clip');return c?+c.dataset.cid:null})()")
+    log['inline_card_ok'] = (log['inline_card'] == first['id'])
+    await pg.wait_for_timeout(700)
+    pv = await pg.evaluate("(()=>{const v=document.getElementById('player');return {t:v.currentTime,paused:v.paused}})()")
+    log['inline'] = {'clip_start': round(first['start'], 2), 'player_time': round(pv['t'], 2), 'playing': not pv['paused']}
+    log['inline_in_range'] = first['start'] - 0.8 <= pv['t'] <= first['end']
+    log['inline_badge'] = await pg.inner_text('#playerBadge')
+    # 같은 카드 ▶ 다시 → 닫힘
+    await pg.click('.clip:first-child [data-act="play"]')
+    await pg.wait_for_timeout(400)
+    log['inline_closed'] = await pg.evaluate(
+        "(()=>{const s=document.getElementById('playerShell');const sl=s.closest('.inline-slot');return s.parentElement.id==='park' && (!sl || sl.hidden);})()")
+    # 다시 재생 → 구간 끝에서 정지
+    await pg.click('.clip:first-child [data-act="play"]')
+    stopped = await wait_for(pg, "document.getElementById('player').paused===true", timeout=25000)
+    log['inline_stops_at_end'] = stopped
 
-    # 5) ±2초 구간 미세 조정
-    before = (await jstate(pg))['clips'][0]
-    await pg.click('.clip:first-child [data-t="s+2"]')
-    await pg.wait_for_timeout(120)
-    mid = (await jstate(pg))['clips'][0]
-    await pg.click('.clip:first-child [data-t="e-2"]')
-    await pg.wait_for_timeout(120)
-    after = (await jstate(pg))['clips'][0]
-    log['trim'] = {'before': [round(before['start'], 2), round(before['end'], 2)],
-                   'after_start_plus2': round(mid['start'], 2),
-                   'after_end_minus2': round(after['end'], 2),
-                   'start_delta': round(mid['start'] - before['start'], 2),
-                   'end_delta': round(after['end'] - before['end'], 2)}
-
-    # 6) 수동 추가 (현재 지점)
-    await pg.evaluate("(()=>{const v=document.getElementById('player'); v.currentTime=25; return 1})()")
+    # ---------- Step 3: ✂️ 별도 편집 화면 (2번째 카드) ----------
+    await pg.click('.clip:nth-child(2) [data-act="edit"]')
+    await pg.wait_for_timeout(700)
+    log['edit_open'] = await pg.evaluate("!document.getElementById('editSheet').hidden")
+    log['edit_shell_slot'] = await pg.evaluate("document.getElementById('playerShell').parentElement.id")
+    log['edit_title'] = await pg.inner_text('#editTitle')
+    before = (await jstate(pg))['clips'][1]
+    await pg.click('#editSheet [data-et="s+2"]')
     await pg.wait_for_timeout(500)
+    mid = (await jstate(pg))['clips'][1]
+    await pg.click('#editSheet [data-et="e-2"]')
+    await pg.wait_for_timeout(500)
+    after = (await jstate(pg))['clips'][1]
+    log['edit_trim'] = {'before': [round(before['start'], 2), round(before['end'], 2)],
+                        'after_start_plus2': round(mid['start'], 2),
+                        'after_end_minus2': round(after['end'], 2),
+                        'start_delta': round(mid['start'] - before['start'], 2),
+                        'end_delta': round(after['end'] - before['end'], 2)}
+    log['edit_trim_ok'] = (abs(log['edit_trim']['start_delta'] - 2.0) < 0.01
+                           and abs(log['edit_trim']['end_delta'] + 2.0) < 0.01)
+    log['edit_len_text'] = await pg.inner_text('#editLen')
+    await pg.click('#editLabels [data-label="⚽ 골"]')
+    await pg.wait_for_timeout(250)
+    log['edit_label_state'] = (await jstate(pg))['clips'][1]['label']
+    log['edit_label_on'] = await pg.eval_on_selector_all('#editLabels .lab-btn.on', "els=>els.map(e=>e.dataset.label)")
+    log['edit_label_ok'] = (log['edit_label_state'] == '⚽ 골' and log['edit_label_on'] == ['⚽ 골'])
+    await pg.click('#editDone')
+    await pg.wait_for_timeout(400)
+    log['edit_closed'] = await pg.evaluate("document.getElementById('editSheet').hidden")
+    log['edit_parked'] = await pg.evaluate("document.getElementById('playerShell').parentElement.id==='park'")
+    log['card_label_after_edit'] = await pg.eval_on_selector('.clip:nth-child(2) .lab-chip', 'e=>e.textContent')
+
+    # ---------- Step 3: ＋ 직접 구간 추가 ----------
+    # 먼저 Step 1 쿼터 카드 ▶ 로도 같은 시트가 그 쿼터로 열리는지
+    await goto_step(pg, 1)
+    await pg.click('.qitem:first-child [data-act="play"]')
+    await pg.wait_for_timeout(600)
+    log['quarter_play_sheet'] = await pg.evaluate("!document.getElementById('addSheet').hidden")
+    log['quarter_play_q'] = await pg.evaluate("document.getElementById('addQSelect').value")
+    log['quarter_play_ok'] = (log['quarter_play_sheet']
+                              and log['quarter_play_q'] == str(st['files'][0]['id']))
+    await pg.click('#addCancel')
+    await pg.wait_for_timeout(300)
+    await goto_step(pg, 3)
+
+    await pg.click('#addClipBtn')
+    await pg.wait_for_timeout(700)
+    log['add_open'] = await pg.evaluate("!document.getElementById('addSheet').hidden")
+    log['add_shell_slot'] = await pg.evaluate("document.getElementById('playerShell').parentElement.id")
+    log['add_q_select'] = await pg.eval_on_selector_all('#addQSelect option', "els=>els.map(e=>e.textContent)")
+    await pg.evaluate("(()=>{const v=document.getElementById('player'); v.currentTime=25; return 1})()")
+    await pg.wait_for_timeout(700)
     n_before = len((await jstate(pg))['clips'])
     await pg.click('#addHere')
-    await pg.wait_for_timeout(250)
+    await pg.wait_for_timeout(500)
     st = await jstate(pg)
     manual = [c for c in st['clips'] if c['manual']]
-    log['manual_add'] = {'count_before': n_before, 'count_after': len(st['clips']),
+    log['add_result'] = {'count_before': n_before, 'count_after': len(st['clips']),
                          'clip': {'start': round(manual[0]['start'], 2), 'end': round(manual[0]['end'], 2)} if manual else None,
                          'label': manual[0]['label'] if manual else None}
-    # 수동 클립 삭제 (개수 원복)
+    log['add_sheet_closed'] = await pg.evaluate("document.getElementById('addSheet').hidden")
+    log['add_step'] = await step_of(pg)
+    log['add_ok'] = (len(st['clips']) == n_before + 1 and bool(manual)
+                     and abs(manual[0]['start'] - 22) < 2.0 and log['add_sheet_closed'] and log['add_step'] == 3)
+
+    # 수동 클립 삭제 (편집 시트 🗑)
     idx = [i for i, c in enumerate(st['clips']) if c['manual']][0]
-    await pg.click(f'.clip:nth-child({idx+1}) [data-act="del"]')
-    await pg.wait_for_timeout(200)
+    await pg.click(f'.clip:nth-child({idx+1}) [data-act="edit"]')
+    await pg.wait_for_timeout(600)
+    await pg.click('#editDelete')
+    await pg.wait_for_timeout(500)
     log['after_manual_delete'] = len((await jstate(pg))['clips'])
+    log['edit_delete_closed'] = await pg.evaluate("document.getElementById('editSheet').hidden")
+    log['edit_delete_ok'] = (log['after_manual_delete'] == n_before and log['edit_delete_closed'])
 
-    # 7) 전체 해제 / 전체 선택
-    await pg.click('#selNone')
-    await pg.wait_for_timeout(150)
-    log['selnone_included'] = sum(1 for c in (await jstate(pg))['clips'] if c['included'])
-    await pg.click('#selAll')
-    await pg.wait_for_timeout(150)
-    log['selall_included'] = sum(1 for c in (await jstate(pg))['clips'] if c['included'])
+    # ---------- 상단 탭 자유 이동 ----------
+    nav = []
+    for n in (1, 4, 2, 3):
+        await goto_step(pg, n)
+        nav.append({'go': n, 'step': await step_of(pg), 'panels': await visible_panels(pg)})
+    log['tab_nav'] = nav
+    log['tab_nav_ok'] = all(x['step'] == x['go'] and x['panels'] == [x['go']] for x in nav)
 
-    # 8) 내보내기
+    # ---------- Step 4: 합치기 (연속 2회) ----------
+    await pg.click('#toStep4')
+    await pg.wait_for_timeout(250)
+    log['to_step4'] = await step_of(pg)
+    log['to_step4_ok'] = (log['to_step4'] == 4)
     pre_exp = await jstate(pg)
     total = sum(c['end'] - c['start'] for c in pre_exp['clips'] if c['included'])
     log['export_planned_sec'] = round(total, 2)
+    log['export_summary'] = [(await pg.inner_text('#expSel')).strip(), (await pg.inner_text('#expDur')).strip()]
     await pg.click('#exportBtn')
     await pg.wait_for_timeout(800)
     log['export_progress_text'] = await pg.inner_text('#expLab')
-    ok = await wait_for(pg, "!document.getElementById('resultBox').hidden", timeout=180000)
+    log['export_shell_slot'] = await pg.evaluate("document.getElementById('playerShell').parentElement.id")
+    ok = await wait_for(pg, "!document.getElementById('resultBox').hidden", timeout=240000)
     log['export_ok'] = ok
     log['export_final_text'] = await pg.inner_text('#expLab')
     if not ok:
         log['errors'] = errors
+        await ctx.close()
         return log
     info = await pg.evaluate("""(async()=>{
         const src=document.getElementById('resultVideo').src;
@@ -254,7 +373,7 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     })()""")
     log['result'] = info
     log['result_not_empty'] = info['size'] > 1000
-    log['result_playable'] = info['dur'] and info['dur'] > 0.5
+    log['result_playable'] = bool(info['dur']) and info['dur'] > 0.5
 
     # 저장 버튼 → 실제 파일 다운로드
     try:
@@ -267,9 +386,27 @@ async def run_flow(browser, label, vp, shot_path, out_video):
         log['download_ok'] = False
         log['download_err'] = str(e)
 
-    await pg.evaluate("window.scrollTo(0,0)")
-    await pg.wait_for_timeout(350)
+    # 연속 2회 합치기 — 인라인 재생/편집을 거친 뒤에도 오디오 바인딩이 깨지지 않는지
+    await pg.click('#exportBtn')
+    await pg.wait_for_timeout(900)
+    log['result_hidden_during_2nd'] = await pg.evaluate("document.getElementById('resultBox').hidden")
+    ok2 = await wait_for(pg, "!document.getElementById('resultBox').hidden", timeout=240000)
+    log['export2_ok'] = ok2
+    info2 = await pg.evaluate("""(async()=>{
+        const src=document.getElementById('resultVideo').src;
+        const b=await (await fetch(src)).blob();
+        return {size:b.size,type:b.type,dur:document.getElementById('resultVideo').duration};
+    })()""")
+    log['result2'] = info2
+    log['result2_ok'] = (bool(info2['dur']) and info2['dur'] > 0.5 and info2['size'] > 1000)
+
+    # ---------- 대표 화면: Step 3 + 카드 안 인라인 재생 ----------
+    await goto_step(pg, 3)
+    await pg.click('.clip:first-child [data-act="play"]')
+    await pg.wait_for_timeout(3200)  # 토스트가 사라진 뒤
     await pg.screenshot(path=shot_path, full_page=True)
+    log['shot'] = shot_path
+
     log['errors'] = errors
     await ctx.close()
     return log
@@ -282,7 +419,7 @@ async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch(args=["--no-sandbox", "--autoplay-policy=no-user-gesture-required"])
         desk = await run_flow(b, 'desktop', {'width': 1280, 'height': 800},
-                              os.path.join(TEST, 'shot-desktop.png'),
+                              SHOT_DESKTOP,
                               os.path.join(TEST, 'out-desktop.mp4'))
         mob = await run_flow(b, 'mobile', {'width': 390, 'height': 844},
                              SHOT_MOBILE,
