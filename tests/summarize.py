@@ -3,8 +3,9 @@ import json, subprocess, sys, os
 path = sys.argv[1]
 d = json.load(open(path))
 ok_all = True
-keys = ['upload_ok', 'scan_ok', 'q1_peak_ok', 'q2_peak_ok', 'preview_in_range',
-        'preview_stops_at_end', 'export_ok', 'result_not_empty', 'result_playable', 'download_ok']
+keys = ['upload_ok', 'scan_ok', 'q1_peak_ok', 'q2_peak_ok', 'roi_on', 'roi_drag_ok', 'roi_delete_ok',
+        'roi_preset_ok', 'off_scan_ok', 'off_peaks_match', 'off_all_audio_basis', 'off_motion_z_none',
+        'preview_in_range', 'preview_stops_at_end', 'export_ok', 'result_not_empty', 'result_playable', 'download_ok']
 
 for name in ('desktop', 'mobile'):
     m = d[name]
@@ -16,6 +17,10 @@ for name in ('desktop', 'mobile'):
     print(f"  파일: {[f['name'] + ' ' + str(round(f['dur'],1)) + 's' for f in m['files']]}")
     print(f"  기본 여유 앞뒤: {m['default_pre_post']} → 시험용 {m['pre_post']}")
     print(f"  피크 Q1 {m['q1_peaks_got']} (실제 {m['q1_peaks_want']}) / Q2 {m['q2_peaks_got']} (실제 {m['q2_peaks_want']})")
+    print(f"  골대 영역: 캔버스 {m.get('roi_canvas_size')} · 드래그 {m.get('roi_drag2')} · 삭제 후 {m.get('roi_after_delete')} · 자동배치 {m.get('roi_preset')}")
+    print(f"  버튼 라벨: OFF '{m.get('roi_off_label')}' → ON '{m.get('roi_on_label')}'")
+    print(f"  근거 배지: {m.get('basis_counts')} · DOM {m.get('clip_badges_dom')}")
+    print(f"  토글 OFF 재분석: 피크 {m.get('off_peaks')} 일치={m.get('off_peaks_match')} · 전부 audio={m.get('off_all_audio_basis')} · motionZ 없음={m.get('off_motion_z_none')}")
     print(f"  후보 {len(m['clips'])}개: " + ", ".join(f"{c['label']}@{c['start']}-{c['end']}" for c in m['clips']))
     print(f"  미리보기: 시작 {m['preview']['clip_start']}s → 재생위치 {m['preview']['player_time']}s, 구간끝 정지={m['preview_stops_at_end']}, 배지 '{m['preview_badge']}'")
     print(f"  구간 조정: {m['trim']}")

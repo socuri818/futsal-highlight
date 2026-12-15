@@ -171,9 +171,9 @@
     font-weight: 900; font-size: 12.5px; letter-spacing: -0.02em;
   }
   .qbadge.manual { background: var(--sky); color: #05141b; }
-  .qinfo { min-width: 0; flex: 1; }
-  .qname { font-size: 13px; font-weight: 800; color: var(--ink-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .qsub { font-size: 11px; color: var(--muted); font-weight: 700; display: flex; gap: 8px; margin-top: 1px; }
+  .qinfo { min-width: 0; flex: 1; overflow: hidden; }
+  .qname { display: block; font-size: 13px; font-weight: 800; color: var(--ink-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .qsub { display: flex; gap: 8px; margin-top: 1px; overflow: hidden; font-size: 11px; color: var(--muted); font-weight: 700; }
   .qacts { display: flex; gap: 4px; flex: 0 0 auto; }
   .mini {
     border: 1.5px solid var(--line-strong); background: var(--surface);
@@ -218,6 +218,33 @@
   }
   .stepper .lab { font-size: 11px; font-weight: 900; color: var(--muted); margin-left: 2px; flex: 0 0 auto; }
   .stepper .val { flex: 1; text-align: center; font-size: 13px; font-weight: 900; color: var(--ink-strong); font-variant-numeric: tabular-nums; }
+
+  /* ---------- 골대 영역(ROI) ---------- */
+  .roi-field { border-top: 1px solid var(--line); padding-top: 12px; }
+  .roi-head { display: flex; align-items: center; gap: 10px; }
+  .roi-body { margin-top: 10px; }
+  .roi-empty {
+    border: 1.5px dashed var(--line-strong); border-radius: 12px;
+    padding: 14px 12px; text-align: center;
+    font-size: 11.5px; font-weight: 700; color: var(--muted); line-height: 1.5;
+    background: var(--surface-2);
+  }
+  .roi-stage {
+    border-radius: 12px; overflow: hidden;
+    border: 1.5px solid var(--line-strong); background: #05090c;
+    touch-action: none; -webkit-user-select: none; user-select: none;
+  }
+  .roi-stage canvas { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
+  .roi-tools { display: flex; gap: 8px; margin-top: 8px; }
+  .roi-tools .btn { flex: 1; }
+  .basis {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 1px 6px; border-radius: 6px;
+    border: 1px solid var(--line-strong); background: var(--surface);
+    font-size: 10.5px; font-weight: 900; color: var(--muted); white-space: nowrap;
+  }
+  .basis.b-both { color: var(--volt); border-color: rgba(200, 245, 66, 0.45); }
+  .basis.b-motion { color: var(--sky); border-color: rgba(87, 204, 245, 0.45); }
 
   /* ---------- 버튼 ---------- */
   .btn {
@@ -435,6 +462,28 @@
             </div>
           </div>
         </div>
+        <div class="field roi-field">
+          <div class="roi-head">
+            <div class="opt-txt">
+              <div class="t">🥅 골대 앞 움직임 함께 보기</div>
+              <div class="d">골대 영역을 칠하면 그 안의 움직임도 함께 봐요</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="roiToggle" />
+              <span class="track"></span>
+              <span class="sr-only">골대 앞 움직임 함께 보기</span>
+            </label>
+          </div>
+          <div class="roi-body" id="roiBody" hidden>
+            <div class="roi-empty" id="roiEmpty">쿼터 영상을 먼저 등록하면 첫 프레임이 여기 보여요. 그 위에 골대 앞을 손가락으로 칠하세요.</div>
+            <div class="roi-stage" id="roiStage" hidden><canvas id="roiCanvas" aria-label="골대 영역 지정"></canvas></div>
+            <div class="roi-tools">
+              <button class="btn secondary small" id="roiPreset" type="button">🥅 좌우 골대 자동 배치</button>
+              <button class="btn secondary small" id="roiClear" type="button">초기화</button>
+            </div>
+            <p class="hint" id="roiHint">첫 쿼터 영상 기준 · 박스 <b>0</b> / 2</p>
+          </div>
+        </div>
         <button class="btn primary" id="scanBtn" type="button">🔊 하이라이트 자동 찾기</button>
         <div class="progress" id="scanProg" hidden>
           <div class="prog-lab"><span id="scanLab">준비 중…</span><b id="scanPct">0%</b></div>
@@ -550,6 +599,21 @@
     low:    { k: 5.2, name: "큰 환호만" }
   };
   const MERGE_GAP = 5;   // 초 — 이 안의 인접 피크는 한 장면으로 병합
+  // 골대 영역(ROI) 움직임 분석 설정
+  const MOTION = {
+    shortDur: 180,    // 이 길이 이하 영상은 0.5초 간격으로 훑고, 긴 영상은 1초 간격
+    shortStep: 0.5,
+    longStep: 1.0,
+    maxW: 320,        // 움직임 계산용 저해상도 캔버스 최대 폭
+    seekMs: 1500,     // 프레임 seek 타임아웃 — 한 프레임이 안 열려도 브라우저가 멈추지 않게
+    badgeZ: 2.2,      // 골대 움직임이 이만큼 크면 근거 배지를 🥅 골대+소리로
+    boostZ: 2.2,      // 소리가 살짝 모자라도(audioZ >= k*0.55) 움직임이 이만큼이면 추가 후보
+    strongZ: 3.8,     // 소리가 조용해도 움직임이 이만큼이면 문전 움직임 후보
+    softAudio: 0.55,  // 보조 후보의 소리 문턱 = k * 0.55
+    sigmaFloor: 0.45  // 정지 화면에서 z가 폭주하지 않게 하는 밝기차 바닥값
+  };
+  const MAX_ROI = 2;
+  const ROI_KEY = "fhc_roi_v1";
   const LABELS = ["⚽ 골", "🧤 선방", "🎯 나이스", "🔥 하이라이트"];
   const ACCEPT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp)$/i;
 
@@ -561,7 +625,9 @@
     sens: "normal",
     badge: true,
     busy: false,
-    seq: 0
+    seq: 0,
+    // 골대 영역: 정규화(0~1) 좌표라 해상도·비율이 다른 쿼터 영상에도 공통 적용된다
+    roi: { on: false, boxes: [] }
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -570,6 +636,9 @@
     fileMeta: $("#fileMeta"), fileSummary: $("#fileSummary"), sumCount: $("#sumCount"),
     sumDur: $("#sumDur"), clearAll: $("#clearAll"),
     sensSeg: $("#sensSeg"), preVal: $("#preVal"), postVal: $("#postVal"),
+    roiToggle: $("#roiToggle"), roiBody: $("#roiBody"), roiEmpty: $("#roiEmpty"),
+    roiStage: $("#roiStage"), roiCanvas: $("#roiCanvas"), roiPreset: $("#roiPreset"),
+    roiClear: $("#roiClear"), roiHint: $("#roiHint"),
     scanBtn: $("#scanBtn"), scanProg: $("#scanProg"), scanLab: $("#scanLab"),
     scanPct: $("#scanPct"), scanBar: $("#scanBar"), scanHint: $("#scanHint"),
     playerCard: $("#playerCard"), player: $("#player"), playerBadge: $("#playerBadge"),
@@ -676,6 +745,337 @@
   }
 
   /* =========================================================
+   * 골대 영역(ROI) 지정 — 첫 쿼터 프레임 위에 최대 2개 박스
+   * =======================================================*/
+  const roiUi = { frame: null, frameFid: 0, drag: null, vw: 0, vh: 0 };
+  let frameVideo = null;
+  let motionVideo = null;
+
+  function hiddenVideo() {
+    const v = document.createElement("video");
+    v.muted = true;
+    v.playsInline = true;
+    v.setAttribute("muted", "");
+    v.setAttribute("playsinline", "");
+    v.preload = "auto";
+    v.style.cssText = "position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:.01;pointer-events:none";
+    document.body.appendChild(v);
+    return v;
+  }
+  function getFrameVideo() { if (!frameVideo) frameVideo = hiddenVideo(); return frameVideo; }
+  function getMotionVideo() { if (!motionVideo) motionVideo = hiddenVideo(); return motionVideo; }
+
+  const roiBoxOk = (b) => b && isFinite(b.x) && isFinite(b.y) && isFinite(b.w) && isFinite(b.h) && b.w > 0 && b.h > 0;
+
+  function loadRoi() {
+    try {
+      const raw = localStorage.getItem(ROI_KEY);
+      if (!raw) return;
+      const d = JSON.parse(raw) || {};
+      state.roi.on = !!d.on;
+      state.roi.boxes = (Array.isArray(d.boxes) ? d.boxes : []).filter(roiBoxOk).slice(0, MAX_ROI).map((b) => ({
+        id: ++state.seq, x: clamp(b.x, 0, 1), y: clamp(b.y, 0, 1),
+        w: clamp(b.w, 0.01, 1), h: clamp(b.h, 0.01, 1), touched: Date.now()
+      }));
+    } catch (e) {}
+  }
+  function saveRoi() {
+    try {
+      localStorage.setItem(ROI_KEY, JSON.stringify({
+        on: state.roi.on,
+        boxes: state.roi.boxes.map((b) => ({ x: +b.x.toFixed(4), y: +b.y.toFixed(4), w: +b.w.toFixed(4), h: +b.h.toFixed(4) }))
+      }));
+    } catch (e) {}
+  }
+
+  function scanBtnLabel() {
+    return state.roi.on && state.roi.boxes.length ? "🥅 소리 + 골대 하이라이트 찾기" : "🔊 하이라이트 자동 찾기";
+  }
+  function refreshScanBtn() { if (!state.busy) el.scanBtn.textContent = scanBtnLabel(); }
+
+  function updateRoiHint() {
+    const n = state.roi.boxes.length;
+    el.roiHint.innerHTML = "첫 쿼터 영상 기준 · 박스 <b>" + n + " / " + MAX_ROI +
+      "</b> · 박스를 끌면 옮기고, <b>×</b> 를 누르면 지워요";
+    el.roiClear.disabled = n === 0;
+  }
+
+  function setupRoiCanvas(vw, vh) {
+    const W = Math.min(720, vw || 1280);
+    const H = Math.max(2, Math.round((W * (vh || 720)) / (vw || 1280)));
+    el.roiCanvas.width = W;
+    el.roiCanvas.height = H;
+    el.roiCanvas.style.aspectRatio = W + " / " + H;
+  }
+
+  function drawRoiFrame() {
+    const cv = el.roiCanvas;
+    const W = cv.width, H = cv.height;
+    if (!W || !H) return;
+    const cx = cv.getContext("2d", { alpha: false });
+    cx.fillStyle = "#05090c";
+    cx.fillRect(0, 0, W, H);
+    if (roiUi.frame) cx.drawImage(roiUi.frame, 0, 0, W, H);
+
+    const rr = Math.max(3, W * 0.008);
+    state.roi.boxes.forEach((b, i) => {
+      const x = b.x * W, y = b.y * H, w = b.w * W, h = b.h * H;
+      const color = i === 0 ? "#c8f542" : "#57ccf5";
+      cx.fillStyle = i === 0 ? "rgba(200,245,66,0.13)" : "rgba(87,204,245,0.13)";
+      cx.strokeStyle = color;
+      cx.lineWidth = Math.max(2, W * 0.004);
+      cx.setLineDash([]);
+      cx.beginPath();
+      if (cx.roundRect) cx.roundRect(x, y, w, h, rr * 2);
+      else cx.rect(x, y, w, h);
+      cx.fill();
+      cx.stroke();
+
+      // 번호 칩 (골대 1 / 골대 2)
+      const chip = Math.max(15, W * 0.045);
+      cx.fillStyle = "rgba(11,17,22,0.82)";
+      cx.beginPath();
+      if (cx.roundRect) cx.roundRect(x + 4, y + 4, chip, chip, 4);
+      else cx.rect(x + 4, y + 4, chip, chip);
+      cx.fill();
+      cx.fillStyle = color;
+      cx.font = "900 " + Math.round(chip * 0.68) + "px Pretendard, -apple-system, sans-serif";
+      cx.textAlign = "center";
+      cx.textBaseline = "middle";
+      cx.fillText(String(i + 1), x + 4 + chip / 2, y + 4 + chip / 2 + 1);
+
+      // × 삭제 버튼
+      const r = Math.max(11, W * 0.024);
+      const hx = x + w - r - 4, hy = y + r + 4;
+      cx.beginPath();
+      cx.arc(hx, hy, r, 0, Math.PI * 2);
+      cx.fillStyle = "rgba(11,17,22,0.85)";
+      cx.fill();
+      cx.strokeStyle = "#ff6b6b";
+      cx.lineWidth = 1.5;
+      cx.stroke();
+      cx.fillStyle = "#ff6b6b";
+      cx.font = "900 " + Math.round(r * 1.15) + "px Pretendard, -apple-system, sans-serif";
+      cx.fillText("✕", hx, hy + 1);
+    });
+
+    // 그리고 있는 중인 임시 박스
+    const d = roiUi.drag;
+    if (d && d.mode === "new" && d.cur) {
+      const x = Math.min(d.start.nx, d.cur.nx) * W;
+      const y = Math.min(d.start.ny, d.cur.ny) * H;
+      const w = Math.abs(d.start.nx - d.cur.nx) * W;
+      const h = Math.abs(d.start.ny - d.cur.ny) * H;
+      cx.strokeStyle = "#c8f542";
+      cx.lineWidth = Math.max(2, W * 0.004);
+      cx.setLineDash([8, 6]);
+      cx.strokeRect(x, y, w, h);
+      cx.setLineDash([]);
+    }
+    cx.textAlign = "left";
+    cx.textBaseline = "alphabetic";
+  }
+
+  function captureFirstFrame(f) {
+    return new Promise((resolve) => {
+      const v = getFrameVideo();
+      const t = Math.min(0.25, Math.max(0, (f.duration || 1) * 0.02));
+      let done = false;
+      const grab = () => {
+        if (done) return;
+        if (!v.videoWidth || v.readyState < 2) return finish(null);
+        const w = Math.min(720, v.videoWidth);
+        const h = Math.max(2, Math.round((w * v.videoHeight) / v.videoWidth));
+        const c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        c.getContext("2d", { alpha: false }).drawImage(v, 0, 0, w, h);
+        finish({ canvas: c, vw: v.videoWidth, vh: v.videoHeight });
+      };
+      const finish = (res) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        clearTimeout(fallback);
+        v.removeEventListener("seeked", grab);
+        resolve(res);
+      };
+      v.addEventListener("seeked", grab);
+      const timer = setTimeout(() => { if (v.readyState >= 2) grab(); else finish(null); }, 6000);
+      const fallback = setTimeout(() => { if (v.readyState >= 2) grab(); }, 1200);
+      const seekNow = () => {
+        try { v.currentTime = t; } catch (e) { finish(null); }
+      };
+      if (v.dataset.srcKey !== f.url) {
+        v.dataset.srcKey = f.url;
+        v.src = f.url;
+        v.addEventListener("loadedmetadata", seekNow, { once: true });
+      } else if (v.readyState >= 1) {
+        seekNow();
+      } else {
+        v.addEventListener("loadedmetadata", seekNow, { once: true });
+      }
+    });
+  }
+
+  async function ensureRoiFrame(force) {
+    const f = state.files[0];
+    el.roiEmpty.hidden = !!f;
+    el.roiStage.hidden = !f;
+    if (!f) {
+      roiUi.frame = null;
+      roiUi.frameFid = 0;
+      return;
+    }
+    if (!force && roiUi.frame && roiUi.frameFid === f.id) { drawRoiFrame(); return; }
+    const got = await captureFirstFrame(f);
+    if (!got) {
+      roiUi.frame = null;
+      roiUi.frameFid = 0;
+      el.roiEmpty.hidden = false;
+      el.roiEmpty.textContent = "첫 프레임을 읽지 못했어요. 플레이어로 한 번 재생해 본 뒤 다시 켜 주세요.";
+      el.roiStage.hidden = true;
+      return;
+    }
+    roiUi.frame = got.canvas;
+    roiUi.frameFid = f.id;
+    roiUi.vw = got.vw; roiUi.vh = got.vh;
+    el.roiEmpty.hidden = true;
+    el.roiStage.hidden = false;
+    setupRoiCanvas(got.vw, got.vh);
+    drawRoiFrame();
+  }
+
+  function roiPoint(ev) {
+    const rect = el.roiCanvas.getBoundingClientRect();
+    return {
+      nx: clamp((ev.clientX - rect.left) / (rect.width || 1), 0, 1),
+      ny: clamp((ev.clientY - rect.top) / (rect.height || 1), 0, 1)
+    };
+  }
+  function roiDeleteHit(p) {
+    const W = el.roiCanvas.width, H = el.roiCanvas.height;
+    const r0 = Math.max(11, W * 0.024);
+    const hit = r0 + 12;                      // 손가락 여유
+    for (let i = state.roi.boxes.length - 1; i >= 0; i--) {
+      const b = state.roi.boxes[i];
+      const hx = (b.x + b.w) * W - r0 - 4;
+      const hy = b.y * H + r0 + 4;
+      if (Math.hypot(p.nx * W - hx, p.ny * H - hy) <= hit) return i;
+    }
+    return -1;
+  }
+  function oldestBoxIndex() {
+    let idx = 0, oldest = Infinity;
+    state.roi.boxes.forEach((b, i) => {
+      const t = b.touched || 0;
+      if (t < oldest) { oldest = t; idx = i; }
+    });
+    return idx;
+  }
+
+  el.roiCanvas.addEventListener("pointerdown", (ev) => {
+    if (!state.roi.on || !state.files.length || state.busy) return;
+    if (ev.button != null && ev.button !== 0) return;
+    const p = roiPoint(ev);
+    try { el.roiCanvas.setPointerCapture(ev.pointerId); } catch (e) {}
+    const di = roiDeleteHit(p);
+    if (di >= 0) { roiUi.drag = { mode: "del", idx: di }; return; }
+    const bi = state.roi.boxes.findIndex(
+      (b) => p.nx >= b.x && p.nx <= b.x + b.w && p.ny >= b.y && p.ny <= b.y + b.h
+    );
+    if (bi >= 0) {
+      const b = state.roi.boxes[bi];
+      roiUi.drag = { mode: "move", idx: bi, ox: p.nx - b.x, oy: p.ny - b.y };
+      return;
+    }
+    // 빈 곳을 끌면 새 박스. 이미 2개면 먼저 만든 박스가 새로 그린 박스로 바뀐다
+    const target = state.roi.boxes.length < MAX_ROI ? state.roi.boxes.length : oldestBoxIndex();
+    roiUi.drag = { mode: "new", idx: target, start: p, cur: p };
+    ev.preventDefault();
+  });
+
+  el.roiCanvas.addEventListener("pointermove", (ev) => {
+    const d = roiUi.drag;
+    if (!d) return;
+    const p = roiPoint(ev);
+    if (d.mode === "move") {
+      const b = state.roi.boxes[d.idx];
+      if (!b) return;
+      b.x = clamp(p.nx - d.ox, 0, 1 - b.w);
+      b.y = clamp(p.ny - d.oy, 0, 1 - b.h);
+      b.touched = Date.now();
+    } else if (d.mode === "new") {
+      d.cur = p;
+    }
+    drawRoiFrame();
+  });
+
+  function endRoiDrag(ev, cancelled) {
+    const d = roiUi.drag;
+    roiUi.drag = null;
+    if (!d) return;
+    try { el.roiCanvas.releasePointerCapture(ev.pointerId); } catch (e) {}
+    if (cancelled) { drawRoiFrame(); return; }
+    if (d.mode === "del") {
+      state.roi.boxes.splice(d.idx, 1);
+      toast("골대 영역을 지웠어요");
+    } else if (d.mode === "new" && d.cur) {
+      const x = Math.min(d.start.nx, d.cur.nx);
+      const y = Math.min(d.start.ny, d.cur.ny);
+      const w = Math.abs(d.start.nx - d.cur.nx);
+      const h = Math.abs(d.start.ny - d.cur.ny);
+      if (w >= 0.04 && h >= 0.04) {
+        const box = { id: ++state.seq, x, y, w, h, touched: Date.now() };
+        if (d.idx < state.roi.boxes.length) state.roi.boxes[d.idx] = box;
+        else state.roi.boxes.push(box);
+        if (state.roi.boxes.length > MAX_ROI) state.roi.boxes.length = MAX_ROI;
+      }
+    }
+    saveRoi();
+    updateRoiHint();
+    refreshScanBtn();
+    drawRoiFrame();
+  }
+  el.roiCanvas.addEventListener("pointerup", (ev) => endRoiDrag(ev, false));
+  el.roiCanvas.addEventListener("pointercancel", (ev) => endRoiDrag(ev, true));
+
+  el.roiToggle.addEventListener("change", async () => {
+    state.roi.on = el.roiToggle.checked;
+    el.roiBody.hidden = !state.roi.on;
+    saveRoi();
+    refreshScanBtn();
+    if (state.roi.on) {
+      await ensureRoiFrame();
+      updateRoiHint();
+      if (!state.files.length) toast("쿼터 영상을 등록하면 첫 프레임 위에 골대를 칠할 수 있어요");
+      else if (!state.roi.boxes.length) toast("화면을 끌어 골대 앞을 칠하거나 좌우 자동 배치를 눌러 주세요");
+    }
+  });
+
+  el.roiPreset.addEventListener("click", async () => {
+    state.roi.boxes = [
+      { id: ++state.seq, x: 0.0, y: 0.22, w: 0.2, h: 0.68, touched: Date.now() },
+      { id: ++state.seq, x: 0.8, y: 0.22, w: 0.2, h: 0.68, touched: Date.now() }
+    ];
+    state.roi.on = true;
+    el.roiToggle.checked = true;
+    el.roiBody.hidden = false;
+    saveRoi();
+    updateRoiHint();
+    refreshScanBtn();
+    await ensureRoiFrame();
+    toast("좌우 골대 영역을 잡았어요 — 필요하면 끌어서 옮기세요");
+  });
+
+  el.roiClear.addEventListener("click", () => {
+    state.roi.boxes = [];
+    saveRoi();
+    updateRoiHint();
+    refreshScanBtn();
+    drawRoiFrame();
+  });
+
+  /* =========================================================
    * 1) 파일 등록
    * =======================================================*/
   async function addFiles(list) {
@@ -713,6 +1113,7 @@
       syncSelect();
       if (!el.player.dataset.fid) loadToPlayer(state.files[0], 0);
     }
+    if (state.roi.on) { ensureRoiFrame(); refreshScanBtn(); }
     if (state.files.some((f) => f.size > 600 * 1024 * 1024)) {
       toast("아주 큰 영상은 소리 분석이 오래 걸리거나 실패할 수 있어요", true);
     }
@@ -747,6 +1148,7 @@
     renderFiles();
     syncSelect();
     renderClips();
+    if (state.roi.on) { ensureRoiFrame(); refreshScanBtn(); }
   }
 
   function removeFile(id) {
@@ -766,6 +1168,7 @@
     renderFiles();
     syncSelect();
     renderClips();
+    if (state.roi.on) { ensureRoiFrame(); refreshScanBtn(); }
   }
 
   el.clearAll.addEventListener("click", () => {
@@ -781,6 +1184,7 @@
     renderFiles();
     renderClips();
     syncSelect();
+    if (state.roi.on) { ensureRoiFrame(); refreshScanBtn(); }
   });
 
   function renderFiles() {
@@ -957,12 +1361,12 @@
     return audio;
   }
 
-  // 0.5초 창 RMS → 중앙값·MAD 로버스트 임계값 → 국소 최대 후보 → 5초 내 병합
-  function detectPeaks(audio, sensKey) {
+  // 0.5초 창 RMS → 중앙값·MAD 로버스트 기준선 (오디오 단독·골대 결합 공통)
+  function analyzeAudio(audio, sensKey) {
     const sr = audio.sampleRate;
     const win = Math.round(sr * 0.5);
     const nWin = Math.floor(audio.length / win);
-    if (!nWin) return [];
+    if (!nWin) return null;
     const ch0 = audio.getChannelData(0);
     const ch1 = audio.numberOfChannels > 1 ? audio.getChannelData(1) : null;
     const rms = new Float32Array(nWin);
@@ -994,23 +1398,32 @@
     const sigma = Math.max(mad, med * 0.15, 0.004);
     const k = (SENS[sensKey] || SENS.normal).k;
     const thr = med + k * sigma;
+    const z = new Float32Array(nWin);
+    for (let w = 0; w < nWin; w++) z[w] = (rms[w] - med) / sigma;
+    return { duration: audio.duration, rms: rms, z: z, med: med, sigma: sigma, k: k, thr: thr, step: 0.5 };
+  }
+
+  // audioZ >= minZ 인 국소 최대 → 5초 내 병합 → 강도 정규화
+  function audioPeaks(a, minZ) {
+    const rms = a.rms, z = a.z, nWin = rms.length;
+    const thr = a.med + minZ * a.sigma;
 
     // 두 피크 사이 가장 조용한 지점 (같은 환호가 이어지는지 판단)
-    function valley(a, b) {
+    function valley(x, y) {
       let m = Infinity;
-      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) if (rms[i] < m) m = rms[i];
+      for (let i = Math.min(x, y); i <= Math.max(x, y); i++) if (rms[i] < m) m = rms[i];
       return m;
     }
 
     // 임계값을 넘는 국소 최대(local peak) = 후보 (0.5초 단발 잡음보다 실제 환호의 정점)
     const raw = [];
     for (let w = 0; w < nWin; w++) {
-      if (!(rms[w] > thr)) continue;
-      const l = w > 0 ? rms[w - 1] : -Infinity;
-      const r = w < nWin - 1 ? rms[w + 1] : -Infinity;
-      if (rms[w] >= l && rms[w] >= r) {
+      if (!(z[w] >= minZ)) continue;
+      const l = w > 0 ? z[w - 1] : -Infinity;
+      const r = w < nWin - 1 ? z[w + 1] : -Infinity;
+      if (z[w] >= l && z[w] >= r) {
         const t = w * 0.5 + 0.25;                    // 창 중심 시각
-        raw.push({ idx: w, time: t, loud: t, strength: rms[w] });
+        raw.push({ idx: w, time: t, loud: t, strength: rms[w], z: z[w] });
       }
     }
     // 5초 이내 인접 피크 병합 (가장 큰 피크 기준, 사이 음량이 바닥까지 떨어지면 별개 장면)
@@ -1024,16 +1437,225 @@
           last.time = p.time;
           last.loud = p.loud;
           last.strength = p.strength;
+          last.z = p.z;
         }
       } else merged.push(p);
     });
     // 강도 정규화
     const max = merged.reduce((m, p) => Math.max(m, p.strength), 0) || 1;
-    return merged.map(((p) => ({
+    return merged.map((p) => ({
       time: p.time,
       loud: p.loud,
-      norm: clamp(p.strength / max, 0.05, 1)
-    })));
+      norm: clamp(p.strength / max, 0.05, 1),
+      z: p.z
+    }));
+  }
+
+  // 소리만으로 후보 뽑기 (기존 동작 그대로)
+  function detectPeaks(audio, sensKey) {
+    const a = analyzeAudio(audio, sensKey);
+    return a ? audioPeaks(a, a.k) : [];
+  }
+
+  /* =========================================================
+   * 골대 영역 움직임 분석
+   * =======================================================*/
+  function seekExact(v, t, ms) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        v.removeEventListener("seeked", onSeek);
+        resolve(ok);
+      };
+      const onSeek = () => finish(true);
+      const timer = setTimeout(() => finish(false), ms || MOTION.seekMs);
+      v.addEventListener("seeked", onSeek);
+      const dur = isFinite(v.duration) ? v.duration : t + 1;
+      const target = Math.max(0, Math.min(t, Math.max(0, dur - 0.05)));
+      try { v.currentTime = target; } catch (e) { finish(false); return; }
+      // 이미 그 지점이면 seeked 이벤트가 오지 않는다
+      if (v.readyState >= 2 && Math.abs(v.currentTime - target) < 0.005) setTimeout(() => finish(true), 0);
+    });
+  }
+
+  function sampleLuma(cx, r, out) {
+    const d = cx.getImageData(r.x, r.y, r.w, r.h).data;
+    const len = r.w * r.h;
+    const buf = out || new Float32Array(len);
+    for (let i = 0, j = 0; i < len; i++, j += 4) buf[i] = 0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2];
+    return buf;
+  }
+
+  // 저해상도 프레임을 훑어 지정한 골대 박스 안의 픽셀 변화량만 계산한다
+  async function analyzeMotion(file, boxes, onProgress) {
+    if (!boxes || !boxes.length) return null;
+    const v = getMotionVideo();
+    if (v.dataset.srcKey !== file.url) {
+      v.dataset.srcKey = file.url;
+      v.src = file.url;
+      if (!(await waitEvent(v, "loadedmetadata", 12000))) return null;
+    } else if (v.readyState < 1) {
+      if (!(await waitEvent(v, "loadedmetadata", 12000))) return null;
+    }
+    const dur = isFinite(v.duration) && v.duration ? v.duration : (file.duration || 0);
+    if (!dur) return null;
+    const vw = v.videoWidth || file.w || 1280;
+    const vh = v.videoHeight || file.h || 720;
+    if (!vw || !vh) return null;
+
+    const step = dur <= MOTION.shortDur ? MOTION.shortStep : MOTION.longStep;
+    const cw = Math.min(MOTION.maxW, vw);
+    const ch = Math.max(2, Math.round((cw * vh) / vw));
+    const cv = document.createElement("canvas");
+    cv.width = cw; cv.height = ch;
+    const cx = cv.getContext("2d", { alpha: false, willReadFrequently: true });
+
+    const regions = [];
+    boxes.forEach((b) => {
+      const x = Math.round(clamp(b.x, 0, 1) * cw);
+      const y = Math.round(clamp(b.y, 0, 1) * ch);
+      const w = Math.min(Math.round(clamp(b.w, 0, 1) * cw), cw - x);
+      const h = Math.min(Math.round(clamp(b.h, 0, 1) * ch), ch - y);
+      if (w >= 2 && h >= 2) regions.push({ x: x, y: y, w: w, h: h });
+    });
+    if (!regions.length) return null;
+
+    const n = Math.max(1, Math.floor(dur / step));
+    const times = new Float32Array(n);
+    const energy = new Float32Array(n);
+    const prev = regions.map((r) => new Float32Array(r.w * r.h));
+    const cur = regions.map((r) => new Float32Array(r.w * r.h));
+    let havePrev = false, skipped = 0;
+
+    for (let i = 0; i < n; i++) {
+      const t = Math.min(dur - 0.04, i * step + step / 2);
+      times[i] = t;
+      const ok = await seekExact(v, t, MOTION.seekMs);
+      if (!ok || v.readyState < 2) {
+        skipped++;
+        energy[i] = NaN;
+      } else {
+        cx.drawImage(v, 0, 0, cw, ch);
+        let sum = 0, cnt = 0;
+        for (let k = 0; k < regions.length; k++) {
+          const lum = sampleLuma(cx, regions[k], cur[k]);
+          if (!havePrev) continue;
+          const p = prev[k];
+          for (let j = 0; j < lum.length; j++) sum += Math.abs(lum[j] - p[j]);
+          cnt += lum.length;
+        }
+        energy[i] = havePrev && cnt ? sum / cnt : 0;
+        for (let k = 0; k < regions.length; k++) prev[k].set(cur[k]);
+        havePrev = true;
+      }
+      if (onProgress) onProgress((i + 1) / n);
+      if ((i & 3) === 0) await new Promise((r) => setTimeout(r, 0));
+    }
+
+    // 오디오와 똑같이 median + MAD로 z 점수화
+    const valid = [];
+    for (let i = 0; i < n; i++) if (isFinite(energy[i])) valid.push(energy[i]);
+    if (valid.length < 4) return null;
+    const sorted = Float32Array.from(valid).sort();
+    const median = (len) => {
+      const i = len >> 1;
+      return (len % 2) ? sorted[i] : (sorted[i - 1] + sorted[i]) / 2;
+    };
+    const med = median(valid.length);
+    const dev = new Float32Array(valid.length);
+    for (let i = 0; i < valid.length; i++) dev[i] = Math.abs(valid[i] - med);
+    dev.sort();
+    const madS = (dev[(valid.length >> 1)] + (valid.length > 1 ? dev[((valid.length - 1) >> 1)] : dev[0])) / 2;
+    const sigma = Math.max(madS * 1.4826, med * 0.15, MOTION.sigmaFloor);
+    const zs = new Float32Array(n);
+    for (let i = 0; i < n; i++) zs[i] = isFinite(energy[i]) ? (energy[i] - med) / sigma : 0;
+    return {
+      duration: dur, step: step, times: times, energy: energy, z: zs,
+      med: med, sigma: sigma, skipped: skipped, regions: regions.length
+    };
+  }
+
+  // 후보 시각 주변(기본 앞 2.5초 ~ 뒤 1.5초)에서 가장 큰 골대 움직임 z
+  function motionZNear(series, t, back, fwd) {
+    if (!series) return null;
+    const b = back == null ? 2.5 : back;
+    const f = fwd == null ? 1.5 : fwd;
+    let best = -Infinity;
+    for (let i = 0; i < series.times.length; i++) {
+      const dt = series.times[i] - t;
+      if (dt < -b || dt > f) continue;
+      if (series.z[i] > best) best = series.z[i];
+    }
+    return best === -Infinity ? 0 : best;
+  }
+
+  // 골대 움직임 z의 국소 최대 → 5초 내 병합
+  function motionPeaks(series, minZ) {
+    const z = series.z, t = series.times, n = z.length;
+    const raw = [];
+    for (let i = 0; i < n; i++) {
+      if (!(z[i] >= minZ)) continue;
+      const l = i > 0 ? z[i - 1] : -Infinity;
+      const r = i < n - 1 ? z[i + 1] : -Infinity;
+      if (z[i] >= l && z[i] >= r) raw.push({ time: t[i], z: z[i] });
+    }
+    const out = [];
+    raw.forEach((p) => {
+      const last = out[out.length - 1];
+      if (last && p.time - last.time <= MERGE_GAP) {
+        if (p.z > last.z) { last.time = p.time; last.z = p.z; }
+      } else out.push({ time: p.time, z: p.z });
+    });
+    return out;
+  }
+
+  // 소리 근거 + 골대 움직임 근거를 합쳐 후보 목록 만들기
+  function buildCandidates(audio, motion) {
+    const out = [];
+    if (!audio) return out;
+    // 1) 소리 피크는 그대로 잡고, 골대 움직임이 컸는지로 근거 배지를 나눈다
+    audioPeaks(audio, audio.k).forEach((p) => {
+      const mz = motion ? motionZNear(motion, p.time) : null;
+      out.push({
+        time: p.time, norm: p.norm, audioZ: p.z, motionZ: mz,
+        basis: (mz != null && mz >= MOTION.badgeZ) ? "both" : "audio", rank: 3
+      });
+    });
+    if (!motion) return out;
+    // 2) 소리가 문턱에 살짝 못 미쳐도 골대 앞이 부산하면 추가
+    audioPeaks(audio, audio.k * MOTION.softAudio).forEach((p) => {
+      if (p.z >= audio.k) return;
+      const mz = motionZNear(motion, p.time);
+      if (mz >= MOTION.boostZ) {
+        out.push({
+          time: p.time, norm: clamp(0.3 + (p.z / audio.k) * 0.35, 0.2, 0.85),
+          audioZ: p.z, motionZ: mz, basis: "both", rank: 2
+        });
+      }
+    });
+    // 3) 소리는 조용한데 골대 앞 움직임이 아주 크면
+    motionPeaks(motion, MOTION.strongZ).forEach((m) => {
+      out.push({
+        time: m.time, norm: clamp(0.3 + m.z * 0.04, 0.2, 0.8), audioZ: null, motionZ: m.z,
+        basis: "motion", rank: 1
+      });
+    });
+    // 5초 안의 후보는 하나로: 소리 피크 > 약한 소리+움직임 > 움직임 단독
+    out.sort((a, b) => a.time - b.time);
+    const kept = [];
+    out.forEach((c) => {
+      const last = kept[kept.length - 1];
+      // 소리 피크끼리는 audioPeaks가 이미 병합(골짜기 조건)했으므로 다시 합치지 않는다
+      const bothStrong = last && last.rank === 3 && c.rank === 3;
+      if (last && !bothStrong && c.time - last.time <= MERGE_GAP) {
+        const better = (c.rank > last.rank) || (c.rank === last.rank && c.norm > last.norm);
+        if (better) kept[kept.length - 1] = c;
+      } else kept.push(c);
+    });
+    return kept;
   }
 
   function autoLabel(norm) {
@@ -1055,6 +1677,12 @@
     if (state.busy) return;
     if (!state.files.length) { toast("먼저 쿼터 영상을 등록하세요", true); return; }
 
+    // 골대 박스가 없거나 토글이 꺼져 있으면 기존 오디오 단독 분석
+    const roiOn = state.roi.on && state.roi.boxes.length > 0;
+    if (state.roi.on && !state.roi.boxes.length) {
+      toast("골대 영역이 없어 소리만으로 찾을게요", true);
+    }
+
     state.busy = true;
     el.scanBtn.disabled = true;
     el.exportBtn.disabled = true;
@@ -1064,40 +1692,53 @@
 
     const autoClips = [];
     const failures = [];
+    const motionFails = [];
     const t0 = Date.now();
 
     for (let i = 0; i < N; i++) {
       const f = state.files[i];
-      setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 분석 중…");
+      setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 소리 분석 중…");
       await nextFrame();
-      let audio = null;
+
+      let audio = null, motion = null;
       try {
-        audio = await decodeAudioFile(f.file);
-        const peaks = detectPeaks(audio, state.sens);
-        const dur = audio.duration || f.duration || 0;
-        if (!f.duration && dur) { f.duration = dur; }
-        peaks.forEach((p) => {
-          const start = clamp(p.time - state.pre, 0, Math.max(0, dur - 1));
-          const end = clamp(p.time + state.post, start + 0.5, dur || start + state.post);
-          autoClips.push({
-            id: ++state.seq,
-            fileId: f.id,
-            peak: p.time,
-            start: start,
-            end: end,
-            strength: p.norm,
-            label: autoLabel(p.norm),
-            included: true,
-            manual: false
-          });
-        });
+        audio = analyzeAudio(await decodeAudioFile(f.file), state.sens);
+        if (!audio) throw new Error("decode-failed");
+        if (!f.duration && audio.duration) f.duration = audio.duration;
       } catch (err) {
         failures.push(f.name);
-      } finally {
-        // 버퍼 즉시 해제 (메모리 누수 방지)
-        audio = null;
+        setScanProgress((i + 1) / N, (i + 1) + "/" + N + " 쿼터 분석 중…");
+        await nextFrame();
+        continue;
       }
-      setScanProgress((i + 1) / N, (i + 1) + "/" + N + " 쿼터 분석 중…");
+
+      if (roiOn) {
+        try {
+          motion = await analyzeMotion(f, state.roi.boxes, (frac) => {
+            setScanProgress((i + frac) / N,
+              (i + 1) + "/" + N + " 쿼터 골대 움직임 분석 중… " + Math.round(frac * 100) + "%");
+          });
+          if (!motion) motionFails.push(f.name);
+        } catch (err) {
+          motion = null;
+          motionFails.push(f.name);
+        }
+      }
+
+      const dur = (audio && audio.duration) || f.duration || 0;
+      buildCandidates(audio, motion).forEach((p) => {
+        const start = clamp(p.time - state.pre, 0, Math.max(0, dur - 1));
+        const end = clamp(p.time + state.post, start + 0.5, dur || start + state.post);
+        autoClips.push({
+          id: ++state.seq, fileId: f.id, peak: p.time, start: start, end: end,
+          strength: clamp(p.norm, 0.05, 1), label: autoLabel(p.norm),
+          basis: p.basis, audioZ: p.audioZ, motionZ: p.motionZ,
+          included: true, manual: false
+        });
+      });
+
+      setScanProgress((i + 1) / N, (i + 1) + "/" + N + " 쿼터 분석 완료");
+      audio = null;
       await nextFrame();
     }
 
@@ -1109,13 +1750,14 @@
     state.busy = false;
     el.scanBtn.disabled = false;
     el.exportBtn.disabled = false;
-    el.scanBtn.textContent = "🔊 하이라이트 자동 찾기";
+    el.scanBtn.textContent = scanBtnLabel();
     setScanProgress(1, "완료 · " + ((Date.now() - t0) / 1000).toFixed(1) + "초");
     setTimeout(() => { el.scanProg.hidden = true; }, 2500);
 
     renderFiles();
     renderClips();
 
+    const countBasis = (b) => autoClips.filter((c) => c.basis === b).length;
     if (failures.length) {
       el.scanHint.innerHTML = "이 영상은 소리를 읽지 못했어요: <b>" + failures.join(", ") +
         "</b><br />플레이어로 보면서 <b>＋ 현재 지점 추가</b>로 직접 골라 주세요.";
@@ -1124,6 +1766,16 @@
       el.scanHint.innerHTML = "환호 소리가 뚜렷하지 않았어요. 감도를 <b>민감</b>으로 바꾸거나 직접 추가해 보세요.";
       toast("피크를 찾지 못했어요. 감도를 올려 보세요", true);
     } else {
+      let note = "소리 피크 <b>" + countBasis("audio") + "</b>개";
+      if (roiOn) {
+        note += " · 🥅 골대+소리 <b>" + countBasis("both") + "</b>개 · 🥅 문전 움직임 <b>" +
+          countBasis("motion") + "</b>개";
+      }
+      note += "를 잡았어요. 근거 배지로 왜 뽑혔는지 확인하세요.";
+      if (roiOn && motionFails.length) {
+        note += "<br />골대 움직임을 읽지 못한 영상: <b>" + motionFails.join(", ") + "</b> — 소리만으로 분석했어요";
+      }
+      el.scanHint.innerHTML = note;
       toast(autoClips.length + "개의 하이라이트 후보를 찾았어요!");
     }
   }
@@ -1153,6 +1805,15 @@
   /* =========================================================
    * 3) 후보 목록
    * =======================================================*/
+  const BASIS_TXT = { audio: "🔊 환호", both: "🥅 골대+소리", motion: "🥅 문전 움직임" };
+  function basisChip(c) {
+    if (!c.basis || !BASIS_TXT[c.basis]) return "";
+    const cls = c.basis === "both" ? "b-both" : c.basis === "motion" ? "b-motion" : "b-audio";
+    const zs = "소리 z " + (c.audioZ != null ? c.audioZ.toFixed(1) : "–") +
+      " · 골대 z " + (c.motionZ != null ? c.motionZ.toFixed(1) : "–");
+    return '<span class="basis ' + cls + '" title="근거: ' + zs + '">' + BASIS_TXT[c.basis] + "</span>";
+  }
+
   function renderClips() {
     state.clips.sort((a, b) => (orderOf(a.fileId) - orderOf(b.fileId)) || (a.start - b.start));
     const n = state.clips.length;
@@ -1188,6 +1849,7 @@
           '<button class="mini" type="button" data-act="preview" aria-label="이 구간 미리보기">▶</button>' +
         "</div>" +
         '<div class="clip-mid">' +
+          basisChip(c) +
           "<span>" + fmtTime(c.start) + " → " + fmtTime(c.end) + "</span>" +
           '<span class="dur">' + fmtDur(c.end - c.start) + "</span>" +
           (c.manual ? "<span>수동</span>" : "") +
@@ -1606,10 +2268,16 @@
    * 초기화
    * =======================================================*/
   applyTheme(themeMode);
+  loadRoi();
+  el.roiToggle.checked = state.roi.on;
+  el.roiBody.hidden = !state.roi.on;
+  updateRoiHint();
+  refreshScanBtn();
   renderFiles();
   renderClips();
   el.preVal.textContent = state.pre + "초";
   el.postVal.textContent = state.post + "초";
+  if (state.roi.on) ensureRoiFrame();
 
   // 테스트/디버그용 (자동화에서 상태를 읽을 수 있게)
   window.__fhc = {
@@ -1617,6 +2285,25 @@
     scanAll: scanAll,
     exportVideo: exportVideo,
     detectPeaks: detectPeaks,
+    analyzeAudio: analyzeAudio,
+    audioPeaks: audioPeaks,
+    analyzeMotion: analyzeMotion,
+    motionZNear: motionZNear,
+    motionPeaks: motionPeaks,
+    buildCandidates: buildCandidates,
+    drawRoi: drawRoiFrame,
+    roiSetBoxes: (boxes) => {
+      state.roi.boxes = (boxes || []).slice(0, MAX_ROI).map((b) => ({
+        id: ++state.seq, x: b.x, y: b.y, w: b.w, h: b.h, touched: Date.now()
+      }));
+      state.roi.on = true;
+      el.roiToggle.checked = true;
+      el.roiBody.hidden = false;
+      saveRoi();
+      updateRoiHint();
+      refreshScanBtn();
+      return ensureRoiFrame();
+    },
     lastBlob: () => (lastBlobUrl ? lastFileName : null)
   };
 })();

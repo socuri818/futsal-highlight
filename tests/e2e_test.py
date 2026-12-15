@@ -21,7 +21,7 @@ class Q(socketserver.TCPServer):
 
 
 async def jstate(pg):
-    return await pg.evaluate("JSON.parse(JSON.stringify({files: __fhc.state.files.map(f=>({id:f.id,name:f.name,dur:f.duration,size:f.size})), clips: __fhc.state.clips, pre: __fhc.state.pre, post: __fhc.state.post, busy: __fhc.state.busy}))")
+    return await pg.evaluate("JSON.parse(JSON.stringify({files: __fhc.state.files.map(f=>({id:f.id,name:f.name,dur:f.duration,size:f.size})), clips: __fhc.state.clips, pre: __fhc.state.pre, post: __fhc.state.post, busy: __fhc.state.busy, roi: {on: __fhc.state.roi.on, boxes: __fhc.state.roi.boxes}}))")
 
 
 async def wait_for(pg, expr, timeout=60000, step=150):
@@ -32,6 +32,28 @@ async def wait_for(pg, expr, timeout=60000, step=150):
             return True
         await pg.wait_for_timeout(step)
     return False
+
+
+async def roi_boxes(pg):
+    return await pg.evaluate("JSON.parse(JSON.stringify(__fhc.state.roi.boxes.map(b=>({x:+b.x.toFixed(3),y:+b.y.toFixed(3),w:+b.w.toFixed(3),h:+b.h.toFixed(3)}))))")
+
+
+async def canvas_pt(pg, nx, ny):
+    b = await pg.locator('#roiCanvas').bounding_box()
+    return b['x'] + nx * b['width'], b['y'] + ny * b['height']
+
+
+async def roi_drag(pg, a, b):
+    await pg.locator('#roiCanvas').scroll_into_view_if_needed()
+    await pg.wait_for_timeout(80)
+    x1, y1 = await canvas_pt(pg, a[0], a[1])
+    x2, y2 = await canvas_pt(pg, b[0], b[1])
+    await pg.mouse.move(x1, y1)
+    await pg.mouse.down()
+    await pg.mouse.move((x1 + x2) / 2, (y1 + y2) / 2, steps=5)
+    await pg.mouse.move(x2, y2, steps=5)
+    await pg.mouse.up()
+    await pg.wait_for_timeout(180)
 
 
 async def run_flow(browser, label, vp, shot_path, out_video):
@@ -74,7 +96,47 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     await pg.click('[data-step="post+1"]')
     log['pre_post'] = [await pg.inner_text('#preVal'), await pg.inner_text('#postVal')]
 
-    # 3) 자동 스캔
+    # 3) 골대 영역(ROI) 지정: 토글 ON → 첫 프레임 → 드래그 2개 → × 삭제 → 자동 배치
+    log['roi_off_label'] = (await pg.inner_text('#scanBtn')).strip()
+    await pg.click('.roi-head .switch')
+    log['roi_on'] = await wait_for(
+        pg, "__fhc.state.roi.on===true && document.getElementById('roiCanvas').width>320 && !document.getElementById('roiStage').hidden")
+    log['roi_canvas_size'] = await pg.evaluate(
+        "(()=>{const c=document.getElementById('roiCanvas');return [c.width,c.height]})()")
+    log['roi_empty_hidden'] = await pg.evaluate("document.getElementById('roiEmpty').hidden")
+    await roi_drag(pg, (0.02, 0.24), (0.22, 0.90))
+    log['roi_drag1'] = await roi_boxes(pg)
+    await roi_drag(pg, (0.78, 0.24), (0.98, 0.90))
+    log['roi_drag2'] = await roi_boxes(pg)
+    log['roi_drag_ok'] = (len(log['roi_drag2']) == 2
+                          and abs(log['roi_drag2'][0]['x'] - 0.02) < 0.03
+                          and abs(log['roi_drag2'][0]['w'] - 0.2) < 0.03
+                          and abs(log['roi_drag2'][1]['x'] - 0.78) < 0.03)
+    # × 삭제 버튼 (캔버스가 화면 안에 오도록 스크롤한 뒤 좌표 계산)
+    await pg.locator('#roiCanvas').scroll_into_view_if_needed()
+    await pg.wait_for_timeout(80)
+    cvw = log['roi_canvas_size']
+    bx = log['roi_drag2'][-1]
+    r0 = max(11, cvw[0] * 0.024)
+    hx = (bx['x'] + bx['w']) - (r0 + 4) / cvw[0]
+    hy = bx['y'] + (r0 + 4) / cvw[1]
+    px, py = await canvas_pt(pg, hx, hy)
+    await pg.mouse.click(px, py)
+    await pg.wait_for_timeout(250)
+    log['roi_after_delete'] = await roi_boxes(pg)
+    log['roi_delete_ok'] = len(log['roi_after_delete']) == 1
+    # 좌우 자동 배치
+    await pg.click('#roiPreset')
+    await pg.wait_for_timeout(500)
+    log['roi_preset'] = await roi_boxes(pg)
+    log['roi_preset_ok'] = (len(log['roi_preset']) == 2
+                            and abs(log['roi_preset'][0]['x']) < 0.01
+                            and abs(log['roi_preset'][1]['x'] - 0.8) < 0.01
+                            and abs(log['roi_preset'][0]['w'] - 0.2) < 0.01)
+    log['roi_hint'] = await pg.inner_text('#roiHint')
+    log['roi_on_label'] = (await pg.inner_text('#scanBtn')).strip()
+
+    # 4) 자동 스캔 (골대 움직임 결합)
     await pg.click('#scanBtn')
     await pg.wait_for_timeout(300)
     log['scan_progress_text'] = await pg.inner_text('#scanLab')
@@ -82,8 +144,11 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     st = await jstate(pg)
     log['scan_ok'] = ok
     log['clips'] = [{'q': c['fileId'], 'peak': round(c['peak'], 2), 'start': round(c['start'], 2),
-                     'end': round(c['end'], 2), 'label': c['label'], 'strength': round(c['strength'], 2)}
+                     'end': round(c['end'], 2), 'label': c['label'], 'strength': round(c['strength'], 2),
+                     'basis': c.get('basis'), 'motionZ': None if c.get('motionZ') is None else round(c['motionZ'], 2)}
                     for c in st['clips']]
+    log['basis_counts'] = {b: sum(1 for c in log['clips'] if c['basis'] == b) for b in ('audio', 'both', 'motion')}
+    log['clip_badges_dom'] = await pg.eval_on_selector_all('.clip .basis', "els=>els.map(e=>e.textContent)")
 
     # 각 파일의 피크가 정확히 잡혔는지 검사 (파일 id 순 = 쿼터 순)
     file_order = [f['id'] for f in st['files']]
@@ -94,6 +159,26 @@ async def run_flow(browser, label, vp, shot_path, out_video):
         log[f'q{qidx}_peaks_want'] = want
         log[f'q{qidx}_peak_ok'] = (len(got) == len(want)
                                    and all(abs(a - b) <= 3.5 for a, b in zip(got, want)))
+
+    # 5) 골대 토글 OFF → 기존 오디오 단독 분석으로 돌아가는지
+    await pg.click('.roi-head .switch')
+    await wait_for(pg, "__fhc.state.roi.on===false")
+    await pg.click('#scanBtn')
+    ok = await wait_for(pg, "window.__fhc && __fhc.state.busy===false && __fhc.state.clips.length>0", timeout=120000)
+    off_st = await jstate(pg)
+    log['off_scan_ok'] = ok
+    log['off_peaks'] = sorted(round(c['peak'], 2) for c in off_st['clips'] if not c['manual'])
+    log['off_peaks_match'] = (log['off_peaks'] == sorted(c['peak'] for c in log['clips']))
+    log['off_all_audio_basis'] = all((c.get('basis') == 'audio') for c in off_st['clips'])
+    log['off_motion_z_none'] = all(c.get('motionZ') is None for c in off_st['clips'])
+
+    # 다시 ON (스크린샷·배지 확인용)
+    await pg.click('.roi-head .switch')
+    await wait_for(pg, "__fhc.state.roi.on===true")
+    await pg.click('#scanBtn')
+    await wait_for(pg, "__fhc.state.busy===false && __fhc.state.clips.length>0", timeout=120000)
+    st = await jstate(pg)
+    log['roi_back_on_clips'] = len(st['clips'])
 
     # 4) 미리보기 재생
     first = st['clips'][0]
