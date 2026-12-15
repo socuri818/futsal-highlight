@@ -17,7 +17,7 @@ import asyncio, http.server, socketserver, threading, os, functools, json, sys
 from playwright.async_api import async_playwright
 
 APP = os.environ.get('FHC_APP') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TEST = os.environ.get('FHC_TEST', '/workspace/tmp-fh/e2e')
+TEST = os.environ.get('FHC_TEST', '/tmp/futsal-test')
 SHOT_MOBILE = os.environ.get('FHC_SHOT_MOBILE', os.path.join(TEST, 'shot-mobile.png'))
 SHOT_DESKTOP = os.environ.get('FHC_SHOT_DESKTOP', os.path.join(TEST, 'shot-desktop.png'))
 PORT = int(os.environ.get('FHC_PORT', '8812'))

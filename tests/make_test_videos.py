@@ -49,6 +49,7 @@ def gen(name, dur, peaks, vcodec='libx264', acodec='aac', extra=None):
 
 
 if __name__ == "__main__":
+    os.makedirs(OUT, exist_ok=True)
     gen("test_q1.mp4", 45, (18.0, 38.0))
     gen("test_q2.mp4", 40, (12.0, 30.0))
     gen("test_q1.webm", 45, (18.0, 38.0), 'libvpx', 'libopus')

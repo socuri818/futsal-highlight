@@ -57,7 +57,7 @@ for name in ('desktop', 'mobile'):
         print(f"  실패 항목: {fails}")
 
 for f in ('out-desktop.mp4', 'out-mobile.mp4'):
-    p = os.path.join(os.environ.get('FHC_TEST', '/workspace/tmp-fh/e2e'), f)
+    p = os.path.join(os.environ.get('FHC_TEST', '/tmp/futsal-test'), f)
     if os.path.exists(p):
         print(f"\nffprobe {f} ({os.path.getsize(p)} bytes)")
         print(subprocess.run(['ffprobe', '-v', 'error', '-show_entries',
