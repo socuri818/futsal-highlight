@@ -691,7 +691,7 @@
           <div class="roi-head">
             <div class="opt-txt">
               <div class="t">🥅 골대 앞 움직임 함께 보기</div>
-              <div class="d">골대 영역을 칠하면 그 안의 움직임도 함께 봐요</div>
+              <div class="d">소리가 작거나 없어도 골네트 움직임으로 잡을 수 있어요. <b>골네트까지 포함해 박스를 그려 주세요</b></div>
             </div>
             <label class="switch">
               <input type="checkbox" id="roiToggle" />
@@ -700,13 +700,13 @@
             </label>
           </div>
           <div class="roi-body" id="roiBody" hidden>
-            <div class="roi-empty" id="roiEmpty">쿼터 영상을 먼저 등록하면 첫 프레임이 여기 보여요. 그 위에 골대 앞을 손가락으로 칠하세요.</div>
+            <div class="roi-empty" id="roiEmpty">쿼터 영상을 먼저 등록하면 첫 프레임이 여기 보여요. 그 위에 골대와 골네트를 함께 손가락으로 칠하세요.</div>
             <div class="roi-stage" id="roiStage" hidden><canvas id="roiCanvas" aria-label="골대 영역 지정"></canvas></div>
             <div class="roi-tools">
               <button class="btn secondary small" id="roiPreset" type="button">🥅 좌우 골대 자동 배치</button>
               <button class="btn secondary small" id="roiClear" type="button">초기화</button>
             </div>
-            <p class="hint" id="roiHint">첫 쿼터 영상 기준 · 박스 <b>0</b> / 2</p>
+            <p class="hint" id="roiHint">첫 쿼터 영상 기준 · 박스 <b>0</b> / 2 · 소리가 작거나 없어도 네트 움직임으로 잡아요</p>
           </div>
         </div>
         <button class="btn primary" id="scanBtn" type="button">🔊 하이라이트 자동 찾기</button>
@@ -905,16 +905,21 @@
   const MERGE_GAP = 5;   // 초 — 이 안의 인접 피크는 한 장면으로 병합
   // 골대 영역(ROI) 움직임 분석 설정
   const MOTION = {
-    shortDur: 180,    // 이 길이 이하 영상은 0.5초 간격으로 훑고, 긴 영상은 1초 간격
+    shortDur: 180,    // 이 길이 이하 영상은 0.5초 간격으로 훑고, 긴 영상은 0.75초 간격
     shortStep: 0.5,
-    longStep: 1.0,
+    longStep: 0.75,   // 1.0 → 0.75 — 0.5초 내외의 짧은 골네트 흔들림도 건너뛰지 않게
     maxW: 320,        // 움직임 계산용 저해상도 캔버스 최대 폭
     seekMs: 1500,     // 프레임 seek 타임아웃 — 한 프레임이 안 열려도 브라우저가 멈추지 않게
     badgeZ: 2.2,      // 골대 움직임이 이만큼 크면 근거 배지를 🥅 골대+소리로
-    boostZ: 2.2,      // 소리가 살짝 모자라도(audioZ >= k*0.55) 움직임이 이만큼이면 추가 후보
-    strongZ: 3.8,     // 소리가 조용해도 움직임이 이만큼이면 문전 움직임 후보
+    // 소리가 살짝 모자라도(audioZ >= k*0.55) 움직임이 이만큼이면 추가 후보 — 감도에 연동
+    boostZ: { high: 1.7, normal: 2.0, low: 2.6 },
+    // 소리가 조용해도 움직임이 이만큼이면 문전 움직임 후보 — 감도에 연동(민감일수록 낮다)
+    strongZ: { high: 2.2, normal: 2.7, low: 3.5 },
     softAudio: 0.55,  // 보조 후보의 소리 문턱 = k * 0.55
-    sigmaFloor: 0.45  // 정지 화면에서 z가 폭주하지 않게 하는 밝기차 바닥값
+    sigmaFloor: 0.45, // 정지 화면에서 z가 폭주하지 않게 하는 밝기차 바닥값
+    grid: 3,          // ROI 박스를 가로·세로 이만큼의 셀로 나눠 골네트 한쪽만 출렁여도 잡는다
+    cellTop: 3,       // 상위 이만큼의 셀 평균을 에너지에 섞는다
+    cellMix: 0.6      // energy = (1-cellMix)*박스 전체 평균 + cellMix*상위 셀 평균
   };
   const MAX_ROI = 2;
   const ROI_KEY = "fhc_roi_v1";
@@ -1123,7 +1128,7 @@
   function updateRoiHint() {
     const n = state.roi.boxes.length;
     el.roiHint.innerHTML = "첫 쿼터 영상 기준 · 박스 <b>" + n + " / " + MAX_ROI +
-      "</b> · 박스를 끌면 옮기고, <b>×</b> 를 누르면 지워요";
+      "</b> · 박스를 끌면 옮기고, <b>×</b> 를 누르면 지워요 · 소리가 작거나 없어도 네트 움직임으로 잡아요";
     el.roiClear.disabled = n === 0;
   }
 
@@ -2456,11 +2461,36 @@
     });
     if (!regions.length) return null;
 
+    // 박스 안을 셀로 나눠 골네트 한쪽만 출렁여도 에너지가 살아나게 한다
+    const gridN = Math.max(1, MOTION.grid || 3);
+    regions.forEach((r) => {
+      const cols = Math.max(1, Math.min(gridN, Math.floor(r.w / 3)));
+      const rows = Math.max(1, Math.min(gridN, Math.floor(r.h / 3)));
+      r.cells = [];
+      for (let gy = 0; gy < rows; gy++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const x0 = Math.round((gx * r.w) / cols), x1 = Math.round(((gx + 1) * r.w) / cols);
+          const y0 = Math.round((gy * r.h) / rows), y1 = Math.round(((gy + 1) * r.h) / rows);
+          r.cells.push({ x: r.x + x0, y: r.y + y0, w: x1 - x0, h: y1 - y0 });
+        }
+      }
+      // 영상 버퍼 인덱스 → 셀 번호 매핑 (프레임마다 다시 계산하지 않게)
+      r.pixCell = new Int32Array(r.w * r.h);
+      r.cells.forEach((c, ci) => {
+        for (let y = c.y; y < c.y + c.h; y++)
+          for (let x = c.x; x < c.x + c.w; x++)
+            r.pixCell[(y - r.y) * r.w + (x - r.x)] = ci;
+      });
+    });
+
     const n = Math.max(1, Math.floor(dur / step));
     const times = new Float32Array(n);
     const energy = new Float32Array(n);
     const prev = regions.map((r) => new Float32Array(r.w * r.h));
     const cur = regions.map((r) => new Float32Array(r.w * r.h));
+    const maxCells = regions.reduce((m, r) => Math.max(m, r.cells.length), 1);
+    const cellSum = new Float64Array(maxCells);
+    const cellMean = new Float64Array(maxCells);
     let havePrev = false, skipped = 0;
 
     for (let i = 0; i < n; i++) {
@@ -2472,15 +2502,31 @@
         energy[i] = NaN;
       } else {
         cx.drawImage(v, 0, 0, cw, ch);
-        let sum = 0, cnt = 0;
+        // 박스 전체 평균과 상위 셀 평균을 섞은 에너지: 0.4*fullMean + 0.6*topCellsMean
+        let eTotal = 0, eCnt = 0;
         for (let k = 0; k < regions.length; k++) {
-          const lum = sampleLuma(cx, regions[k], cur[k]);
+          const r = regions[k];
+          sampleLuma(cx, r, cur[k]);
           if (!havePrev) continue;
-          const p = prev[k];
-          for (let j = 0; j < lum.length; j++) sum += Math.abs(lum[j] - p[j]);
-          cnt += lum.length;
+          const lum = cur[k], p = prev[k], pc = r.pixCell, cells = r.cells;
+          cellSum.fill(0, 0, cells.length);
+          let s = 0;
+          for (let j = 0; j < lum.length; j++) {
+            const d = Math.abs(lum[j] - p[j]);
+            s += d;
+            cellSum[pc[j]] += d;
+          }
+          const fullMean = s / lum.length;
+          for (let ci = 0; ci < cells.length; ci++) cellMean[ci] = cellSum[ci] / (cells[ci].w * cells[ci].h);
+          // 상위 셀 평균 — 골네트 한쪽만 출렁일 때 배경에 묻히지 않게
+          const topK = Math.min(MOTION.cellTop, cells.length);
+          const tmp = Float64Array.from(cellMean.subarray(0, cells.length)).sort((a, b) => b - a);
+          let ts = 0;
+          for (let ci = 0; ci < topK; ci++) ts += tmp[ci];
+          eTotal += (1 - MOTION.cellMix) * fullMean + MOTION.cellMix * (ts / topK);
+          eCnt++;
         }
-        energy[i] = havePrev && cnt ? sum / cnt : 0;
+        energy[i] = havePrev && eCnt ? eTotal / eCnt : 0;
         for (let k = 0; k < regions.length; k++) prev[k].set(cur[k]);
         havePrev = true;
       }
@@ -2550,6 +2596,13 @@
     return out;
   }
 
+  // 감도(k)에 연동된 골대 움직임 문턱 — 민감일수록 소리가 작아도 네트 움직임을 잡는다
+  function motionThresholds(k) {
+    if (k <= SENS.high.k) return { strongZ: MOTION.strongZ.high, boostZ: MOTION.boostZ.high };
+    if (k <= SENS.normal.k) return { strongZ: MOTION.strongZ.normal, boostZ: MOTION.boostZ.normal };
+    return { strongZ: MOTION.strongZ.low, boostZ: MOTION.boostZ.low };
+  }
+
   // 소리 근거 + 골대 움직임 근거를 합쳐 후보 목록 만들기
   function buildCandidates(audio, motion) {
     const out = [];
@@ -2563,11 +2616,12 @@
       });
     });
     if (!motion) return out;
+    const th = motionThresholds(audio.k);
     // 2) 소리가 문턱에 살짝 못 미쳐도 골대 앞이 부산하면 추가
     audioPeaks(audio, audio.k * MOTION.softAudio).forEach((p) => {
       if (p.z >= audio.k) return;
       const mz = motionZNear(motion, p.time);
-      if (mz >= MOTION.boostZ) {
+      if (mz >= th.boostZ) {
         out.push({
           time: p.time, norm: clamp(0.3 + (p.z / audio.k) * 0.35, 0.2, 0.85),
           audioZ: p.z, motionZ: mz, basis: "both", rank: 2
@@ -2575,7 +2629,7 @@
       }
     });
     // 3) 소리는 조용한데 골대 앞 움직임이 아주 크면
-    motionPeaks(motion, MOTION.strongZ).forEach((m) => {
+    motionPeaks(motion, th.strongZ).forEach((m) => {
       out.push({
         time: m.time, norm: clamp(0.3 + m.z * 0.04, 0.2, 0.8), audioZ: null, motionZ: m.z,
         basis: "motion", rank: 1
@@ -3252,6 +3306,8 @@
     analyzeMotion: analyzeMotion,
     motionZNear: motionZNear,
     motionPeaks: motionPeaks,
+    motionThresholds: motionThresholds,
+    MOTION: MOTION,
     buildCandidates: buildCandidates,
     drawRoi: drawRoiFrame,
     setStep: setStep,
