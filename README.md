@@ -5,6 +5,13 @@
 
 빌드 도구 없이 `index.html` 하나로 동작하며, 영상은 **기기 안에서만** 처리됩니다(업로드 없음).
 
+![데스크톱](preview-desktop.png)
+
+| | |
+|---|---|
+| <img src="preview-mobile.png" width="300" alt="모바일"> | 모바일 390px(아이폰) 화면 |
+
+
 ## 쓰는 순서
 
 1. **쿼터 영상 등록** — 1~8개를 한 번에 선택(또는 끌어다 놓기). 카드에서 순서(▲/▼)·삭제·재생.
@@ -37,6 +44,18 @@
 - Chromium(Playwright)에서 390×844 모바일 / 1280×800 데스크톱으로 전체 흐름 검증
   (업로드 → 자동 분석 → 미리보기 → 구간 조정 → 수동 추가 → 합치기 → 저장), 콘솔 에러 0건.
 - 합쳐진 MP4가 실제로 재생되고(H.264), 오디오 피크 4개가 순서대로 들어 있는지 파형으로 확인.
+- 오디오 트랙이 없는 영상은 분석에서 건너뛰고 안내 후 수동 추가로 넘어감(다른 영상은 정상 분석).
+- 다시 분석해도 자동 후보가 중복되지 않고 수동으로 담은 클립은 유지됨.
+
+### 테스트 다시 돌리기
+
+```bash
+python3 tests/make_test_videos.py          # /tmp/futsal-test 에 피크 2개짜리 45초/40초 mp4 생성
+python3 tests/e2e_test.py > /tmp/result.json   # 로컬 서버 + Playwright (390×844, 1280×800)
+python3 tests/summarize.py /tmp/result.json    # PASS/FAIL 요약 + ffprobe
+```
+
+`playwright`(파이썬)과 `ffmpeg`가 필요합니다.
 
 ## 남은 것
 
