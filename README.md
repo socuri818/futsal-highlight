@@ -130,6 +130,9 @@ python3 tests/e2e_test.py > /tmp/result.json # 로컬 서버 + Playwright (390×
 FHC_VIEW=desktop python3 tests/e2e_test.py   # 한 화면만 돌릴 때 (mobile / both)
 python3 tests/summarize.py /tmp/result.json  # PASS/FAIL 요약 + ffprobe
 
+# 오디오 스트리밍 추출기 점검 (moov 앞/뒤 · MOV · co64 · WebM 폴백 · 350MB 초과 가드)
+python3 tests/audio_extract_check.py
+
 # 실제 풋살 영상으로 감도별 후보 확인 (피크 시각·개수·화면 캡처)
 FHC_REAL=/workspace/attachments/<날짜>/<영상>.mp4 python3 tests/real_video_check.py
 
