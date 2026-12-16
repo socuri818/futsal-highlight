@@ -67,6 +67,11 @@
   모으고, `stts`/`stsc`/`stsz`/`stco`를 새로 쓴 평범한 오디오 MP4로 다시 조립합니다(`mvex` 제거, `mdhd`·`tkhd`·`mvhd`
   길이 보정). 예전에는 이런 파일이 350MB를 넘으면 `too-large`로 건너뛰었습니다.
   최상위 순회가 `moov` 앞에서 끊기는 파일은 끝 32MB에서 `moov` 서명을 직접 찾습니다.
+  **끝이 잘린 파일**(전송·편집 중 끊김 — 샘플 위치가 파일 크기를 넘는 `bad-chunk`)은 남아 있는 앞부분까지만
+  추출하고, `stts`/`stsc`/`stsz`/길이 정보를 그만큼 잘라 다시 씁니다. 3단계 안내에
+  `파일 끝부분이 잘려 있어 앞부분만 분석했어요: … (앞 17:06까지)`가 붙습니다. 오디오 샘플 표의 80% 이상이
+  사라졌으면 위치 계산이 맞지 않는 파일일 수 있으므로 `extract:bad-chunk(stbl 341/3564 @4.5MB+325B > 4.4MB)`처럼
+  어디서 끊겼는지 함께 알리고 건너뜁니다.
   MP4가 아닌 형식(WebM 등)은 **350MB 이하일 때만** 예전처럼 `arrayBuffer()`로 읽고, 그보다 크면 OOM을 막기 위해
   건너뜁니다. 이때 안내에 **진짜 실패 원인**(`extract:fragmented` 등)도 함께 표시합니다.
 - **분석**: `OfflineAudioContext`(8kHz)로 `decodeAudioData` → 0.5초 창 RMS → `중앙값 + k·MAD`
@@ -181,6 +186,9 @@
   **464MB · 20분** fragmented MP4도 10MB만 추출해 4.8초에 디코딩(예전 버전은 같은 파일에서
   `too-large · extract:fragmented`로 건너뜀). `audio_extract_check.py`의 `co64` 항목은 이 작업 환경에서
   변경 전부터 실패하던 항목이라 별도로 남겨 둡니다.
+- **끝이 잘린 파일(2026-12-16, 같은 영상 재제보 `extract:bad-chunk`)**: 일반 MP4 70% → 앞 83.9초(원본 120.8초)
+  추출·디코딩, fragmented 70%·10% → 각각 83.1초·11.5초, **376MB로 잘린 20분 fragmented** → 앞 17:06까지 분석해
+  후보 17개 + 잘림 안내. 일반 MP4 10%(샘플 표 90% 소실)는 위치 정보가 붙은 `bad-chunk`로 건너뜀.
 
 ### 테스트 다시 돌리기
 
@@ -197,7 +205,7 @@ python3 tests/audio_extract_check.py
 python3 tests/clip_span_check.py
 FHC_OLD=/tmp/old.html FHC_EXPORT=1 python3 tests/clip_span_check.py  # 예전 버전 비교 + 실제 합치기 길이
 
-# 쪼개 저장된 MP4(fragmented) 4종 + 350MB 초과 파일에서 오디오 추출·디코딩·피크 일치
+# 쪼개 저장된 MP4(fragmented) 4종 + 350MB 초과 파일 + 끝이 잘린 파일에서 오디오 추출·디코딩
 python3 tests/fragmented_audio_check.py
 
 # 실제 풋살 영상으로 감도별 후보 확인 (피크 시각·개수·화면 캡처)

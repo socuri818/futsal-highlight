@@ -7,6 +7,9 @@ ffmpeg로 샘플 영상을 여러 방식으로 쪼개 저장해 다음을 본다
 - default-base-is-moof / 명시적 base-data-offset / 오디오·영상 별도 moof / MOV 컨테이너
 - 350MB가 넘는 fragmented MP4 (약 440MB, 20분) — 추출 경로로 끝까지 읽히는지
 - 각 파일: 추출 성공(fragmented=true), 디코딩 길이 ≈ ffprobe 길이, 원본과 같은 피크 시각
+- 끝이 잘린 파일(전송·편집 중 끊김, 2026-12-16 'extract:bad-chunk' 제보): 일반(moov 앞)·fragmented·
+  350MB 초과 fragmented를 잘라도 남아 있는 앞부분만큼 추출·디코딩(kept < 1, 원본 대비 길이 비율 ≈ 남긴 비율)된다.
+  일반 MP4를 10%에서 자르면(샘플 표의 80% 이상이 사라짐) 위치 정보가 붙은 bad-chunk 로 실패한다
 
 사용:
     python3 tests/fragmented_audio_check.py      # 픽스처는 FHC_FRAG_DIR(기본 /tmp/futsal-frag)에 만든다
@@ -45,6 +48,29 @@ def make():
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-stream_loop', '9', '-i', SRC, '-c', 'copy',
                         '-movflags', 'frag_keyframe+empty_moov+default_base_moof', big], check=True)
     out.append(big)
+    fast = os.path.join(FIX, 'fast.mp4')
+    if not os.path.exists(fast):
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', SRC, '-c', 'copy', '-movflags', '+faststart', fast], check=True)
+    return out
+
+
+def truncs():
+    """(경로, 기대: 'partial' | 'fail') — 원본 바이트 앞부분만 남긴 파일"""
+    out = []
+    for src, frac, want in [('fast.mp4', 0.7, 'partial'), ('a_basemoof.mp4', 0.7, 'partial'),
+                            ('big_frag.mp4', 0.85, 'partial'), ('a_basemoof.mp4', 0.1, 'partial'),
+                            ('fast.mp4', 0.1, 'fail')]:
+        dst = os.path.join(FIX, f"cut{int(frac * 100)}_{src}")
+        if not os.path.exists(dst):
+            n = int(os.path.getsize(os.path.join(FIX, src)) * frac)
+            with open(os.path.join(FIX, src), 'rb') as fi, open(dst, 'wb') as fo:
+                left = n
+                while left > 0:
+                    chunk = fi.read(min(left, 8 << 20))
+                    if not chunk:
+                        break
+                    fo.write(chunk); left -= len(chunk)
+        out.append((dst, frac, want))
     return out
 
 
@@ -102,6 +128,30 @@ async def main():
             elif 'big' not in path and ref_peaks is not None:
                 if len(r['peaks']) != len(ref_peaks) or any(abs(x - y) > 0.6 for x, y in zip(r['peaks'], ref_peaks)):
                     fails.append(f"{r['name']}: 피크 {r['peaks']} ≠ 원본 {ref_peaks}")
+        for path, frac, want in truncs():
+            await pg.evaluate("__fhc.state.files=[]")
+            await pg.set_input_files('#fileInput', path)
+            await pg.wait_for_function("__fhc.state.files.length===1", timeout=60000)
+            r = await pg.evaluate("""async ()=>{
+                const f=__fhc.state.files[0].file;
+                try {
+                  const ex=await __fhc.extractAudioOnlyMp4(f);
+                  const d=await __fhc.decodeAudioFile(f);
+                  const o={kept:+ex.kept.toFixed(3), cut:ex.cutInfo, dur:+d.audio.duration.toFixed(2), method:d.stats.method,
+                           statsKept:d.stats.kept};
+                  d.release(); return o;
+                } catch(e){ return {error:e.code||String(e), info:e.info||''}; }
+            }""")
+            r['name'] = os.path.basename(path)
+            res.append(r)
+            if want == 'partial':
+                full = probe(os.path.join(FIX, r['name'].split('_', 1)[1]))
+                if 'error' in r:
+                    fails.append(f"{r['name']}: 잘린 파일인데 실패 {r}")
+                elif not (r['kept'] < 1 and abs(r['dur'] / full - frac) < 0.12 and r['method'] == 'extract'):
+                    fails.append(f"{r['name']}: 앞부분 추출 결과 이상 {r} (전체 {full:.1f}초)")
+            elif r.get('error') != 'bad-chunk' or 'stbl' not in r.get('info', ''):
+                fails.append(f"{r['name']}: 위치 정보가 붙은 bad-chunk 가 아님 {r}")
         if errors:
             fails.append(f"페이지 에러 {errors}")
         await b.close()
