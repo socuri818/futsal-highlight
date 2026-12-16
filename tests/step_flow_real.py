@@ -163,6 +163,11 @@ async def main():
         await ctx.close()
         await b.close()
     srv.shutdown()
+    ok = (out.get('upload_ok') and out.get('auto_step_ok') and out.get('scan_ok')
+          and out.get('no_motion_basis') and out.get('inline_play_ok') and out.get('inline_in_range')
+          and out.get('edit_open') and out.get('edit_closed') and out.get('add_open')
+          and out.get('tab_nav_ok') and not out.get('errors'))
+    out['RESULT'] = 'ALL PASS' if ok else 'FAIL'
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
