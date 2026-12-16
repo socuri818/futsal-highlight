@@ -325,20 +325,29 @@
   .roi-chip[data-roi-box="1"] .dot { color: #0EA5E9; }
   .roi-chip.on { color: var(--mint-ink); border-color: var(--green); background: var(--mint); }
   .roi-chip:disabled { opacity: .38; cursor: not-allowed; }
-  .roi-nudge {
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
-    margin-top: 6px;
+  /* 폭·높이 슬라이더 — ± 버튼을 여러 번 누르는 대신 좌우로 밀어서 맞춘다 (2026-12-17) */
+  .roi-size { display: grid; gap: 4px; margin-top: 6px; padding: 6px 12px; border-radius: 12px;
+    border: 1px solid var(--line-strong); background: var(--surface-2); }
+  .roi-slider { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+  .roi-slider .lab { flex: 0 0 34px; font-size: 12px; font-weight: 700; color: var(--muted); }
+  .roi-slider .val { flex: 0 0 44px; text-align: right; font-size: 13px; font-weight: 800; color: var(--ink);
+    font-variant-numeric: tabular-nums; }
+  .roi-slider input[type=range] {
+    flex: 1; min-width: 0; height: 32px; margin: 0; background: transparent;
+    -webkit-appearance: none; appearance: none; touch-action: pan-y; cursor: pointer;
   }
-  .roi-nudge button {
-    display: flex; align-items: center; justify-content: center; gap: 3px;
-    height: 40px; padding: 0 2px; border-radius: 12px;
-    border: 1px solid var(--line-strong); background: var(--surface-2);
-    font-family: inherit; font-size: 13px; font-weight: 800; color: var(--ink);
-    cursor: pointer; white-space: nowrap; transition: transform .1s, background .15s;
+  .roi-slider input[type=range]::-webkit-slider-runnable-track {
+    height: 6px; border-radius: 3px; background: var(--line-strong);
   }
-  .roi-nudge button:active { transform: scale(0.96); background: var(--mint); }
-  .roi-nudge button em { font-style: normal; font-size: 11px; font-weight: 700; color: var(--muted); }
-  .roi-nudge button:disabled { opacity: .38; cursor: not-allowed; }
+  .roi-slider input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--line-strong); }
+  .roi-slider input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 26px; height: 26px; margin-top: -10px; border-radius: 50%;
+    background: var(--green); border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.3);
+  }
+  .roi-slider input[type=range]::-moz-range-thumb {
+    width: 22px; height: 22px; border-radius: 50%; background: var(--green); border: 3px solid #fff;
+  }
+  .roi-slider input[type=range]:disabled { opacity: .38; cursor: not-allowed; }
   .basis {
     display: inline-flex; align-items: center; gap: 3px;
     padding: 3px 8px; border-radius: var(--radius-pill);
@@ -734,17 +743,36 @@
               <button class="roi-chip" type="button" data-roi-box="0" aria-pressed="true"><span class="dot"></span>1번 박스</button>
               <button class="roi-chip" type="button" data-roi-box="1" aria-pressed="false"><span class="dot"></span>2번 박스</button>
             </div>
-            <div class="roi-nudge" id="roiNudge" hidden role="group" aria-label="선택한 박스 크기 조절">
-              <button type="button" data-roi-dim="w" data-roi-dir="-1" aria-label="선택한 박스 폭 줄이기"><em>폭</em> −</button>
-              <button type="button" data-roi-dim="w" data-roi-dir="1" aria-label="선택한 박스 폭 늘리기"><em>폭</em> ＋</button>
-              <button type="button" data-roi-dim="h" data-roi-dir="-1" aria-label="선택한 박스 높이 줄이기"><em>높이</em> −</button>
-              <button type="button" data-roi-dim="h" data-roi-dir="1" aria-label="선택한 박스 높이 늘리기"><em>높이</em> ＋</button>
+            <div class="roi-size" id="roiNudge" hidden role="group" aria-label="선택한 박스 크기 조절">
+              <label class="roi-slider">
+                <span class="lab">폭</span>
+                <input type="range" id="roiW" data-roi-dim="w" min="4" max="80" step="0.5" value="20" aria-label="선택한 박스 폭" />
+                <b class="val" id="roiWVal">20%</b>
+              </label>
+              <label class="roi-slider">
+                <span class="lab">높이</span>
+                <input type="range" id="roiH" data-roi-dim="h" min="4" max="80" step="0.5" value="68" aria-label="선택한 박스 높이" />
+                <b class="val" id="roiHVal">68%</b>
+              </label>
             </div>
             <div class="roi-tools">
               <button class="btn secondary small" id="roiPreset" type="button">🥅 좌우 골대 자동 배치</button>
               <button class="btn secondary small" id="roiClear" type="button">초기화</button>
             </div>
             <p class="hint" id="roiHint">첫 쿼터 영상 기준 · 박스 <b>0</b> / 2</p>
+          </div>
+        </div>
+        <div class="field roi-field">
+          <div class="roi-head">
+            <div class="opt-txt">
+              <div class="t">⚽ 골 장면 위주로 담기</div>
+              <div class="d">골대 박스가 함께 출렁인 장면과 <b>가장 큰 환호</b>만 담고, 나머지 환호는 후보 목록에 <b>체크를 꺼 둔 채</b> 남겨요. 위의 골대 박스를 켜야 동작해요.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="goalToggle" checked />
+              <span class="track"></span>
+              <span class="sr-only">골 장면 위주로 담기</span>
+            </label>
           </div>
         </div>
         <button class="btn primary" id="scanBtn" type="button">🔊 하이라이트 자동 찾기</button>
@@ -948,6 +976,17 @@
   const ONSET_Z = 1.0;        // z가 이 값 아래로 떨어지는 곳을 소리 시작점으로 본다
   const ONSET_BACK = 4;       // 피크에서 최대 이만큼(초)만 거슬러 올라간다
   const CLIP_JOIN_MAX = 45;   // 겹치는 클립을 합쳤을 때 이 길이(초)까지만 한 클립으로
+  // 골 위주 모드 (2026-12-17 기본값) — 소리만 큰 장면이 너무 많이 잡혀서
+  //  - 소리 피크 앞뒤로 골대 박스가 출렁였으면(🥅 골대+소리) 담는다
+  //  - 골대 움직임이 없어도 그 쿼터에서 가장 큰 환호급(강도 loudKeep 이상)이면 담는다
+  //    (멀리 있는 작은 골대는 화면에서 몇 픽셀뿐이라 움직임이 잡히지 않는다 — 샘플 29초 장면)
+  //  - 나머지 '소리만' 후보는 목록에 남기되 체크를 꺼 둔다 (합친 영상에서 빠짐)
+  //  - 움직임만 있는 장면은 잡지 않는다: 카메라 앞을 지나가는 사람이 골대 박스를 가려 z 10~14가 나온다
+  const GOAL = {
+    loudKeep: 0.75,   // 소리만 후보 중 이 강도(쿼터 최대 환호 대비) 이상은 담아 둔다
+    motionFull: 4.5   // 라벨 점수에서 골대 움직임 z가 이 값이면 만점 (샘플의 골대+소리 장면은 3~4)
+  };
+  const GOAL_KEY = "fhc_goal_mode";
   // 골대 영역(ROI) 움직임 분석 설정
   const MOTION = {
     shortDur: 180,    // 이 길이 이하 영상은 0.5초 간격으로 훑고, 긴 영상은 0.75초 간격
@@ -988,7 +1027,8 @@
     step: 1,          // 현재 보이는 단계 (1~4)
     scanned: false,   // 한 번이라도 자동 분석을 끝냈는지
     // 골대 영역: 정규화(0~1) 좌표라 해상도·비율이 다른 쿼터 영상에도 공통 적용된다
-    roi: { on: false, boxes: [], active: 0 }
+    roi: { on: false, boxes: [], active: 0 },
+    goalMode: true
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -1001,7 +1041,8 @@
     sensSeg: $("#sensSeg"), preVal: $("#preVal"), postVal: $("#postVal"),
     roiToggle: $("#roiToggle"), roiBody: $("#roiBody"), roiEmpty: $("#roiEmpty"),
     roiStage: $("#roiStage"), roiCanvas: $("#roiCanvas"), roiPreset: $("#roiPreset"),
-    roiPick: $("#roiPick"), roiNudge: $("#roiNudge"),
+    roiPick: $("#roiPick"), roiNudge: $("#roiNudge"), goalToggle: $("#goalToggle"),
+    roiW: $("#roiW"), roiH: $("#roiH"), roiWVal: $("#roiWVal"), roiHVal: $("#roiHVal"),
     roiClear: $("#roiClear"), roiHint: $("#roiHint"),
     scanBtn: $("#scanBtn"), scanProg: $("#scanProg"), scanLab: $("#scanLab"),
     scanPct: $("#scanPct"), scanBar: $("#scanBar"), scanHint: $("#scanHint"),
@@ -1153,7 +1194,12 @@
   function loadRoi() {
     try {
       const raw = localStorage.getItem(ROI_KEY);
-      if (!raw) return;
+      if (!raw) {
+        // 처음 쓰는 사람: 골 위주 모드가 동작하도록 좌우 골대 박스를 켜 둔다
+        state.roi.on = true;
+        state.roi.boxes = defaultRoiBoxes();
+        return;
+      }
       const d = JSON.parse(raw) || {};
       state.roi.on = !!d.on;
       state.roi.boxes = (Array.isArray(d.boxes) ? d.boxes : []).filter(roiBoxOk).slice(0, MAX_ROI).map((b) => ({
@@ -1161,6 +1207,12 @@
         w: clamp(b.w, 0.01, 1), h: clamp(b.h, 0.01, 1), touched: Date.now()
       }));
     } catch (e) {}
+  }
+  function defaultRoiBoxes() {
+    return [
+      { id: ++state.seq, x: 0.0, y: 0.22, w: 0.2, h: 0.68, touched: Date.now() },
+      { id: ++state.seq, x: 0.8, y: 0.22, w: 0.2, h: 0.68, touched: Date.now() }
+    ];
   }
   function saveRoi() {
     try {
@@ -1184,7 +1236,7 @@
     if (i >= 0) {
       const b = state.roi.boxes[i];
       html += "<br /><b>" + (i + 1) + "번 박스</b> 선택 · 폭 <b>" + Math.round(b.w * 100) +
-        "%</b> · 높이 <b>" + Math.round(b.h * 100) + "%</b> · 아래 버튼으로 크기를 맞춰 보세요";
+        "%</b> · 높이 <b>" + Math.round(b.h * 100) + "%</b> · 아래 슬라이더를 좌우로 밀어 크기를 맞춰 보세요";
     }
     el.roiHint.innerHTML = html;
     el.roiClear.disabled = n === 0;
@@ -1212,8 +1264,14 @@
       btn.classList.toggle("on", on);
       btn.setAttribute("aria-pressed", on ? "true" : "false");
     });
-    Array.prototype.forEach.call(el.roiNudge.querySelectorAll("[data-roi-dim]"), (btn) => {
-      btn.disabled = act < 0;
+    // 슬라이더는 선택한 박스의 현재 폭·높이를 따라간다
+    const b = state.roi.boxes[act];
+    [["w", el.roiW, el.roiWVal], ["h", el.roiH, el.roiHVal]].forEach(([k, input, out]) => {
+      input.disabled = !b;
+      if (!b) return;
+      const pct = Math.round(b[k] * 1000) / 10;
+      if (document.activeElement !== input || roiUi.sliding !== k) input.value = String(pct);
+      out.textContent = (Math.round(pct)) + "%";
     });
   }
 
@@ -1230,11 +1288,18 @@
   // 선택한 박스의 폭(w) · 높이(h)를 중심 기준으로 한 단계 키우거나 줄인다.
   // 화면 끝에 붙어 있는 박스는 그 끝을 고정하고 안쪽으로 자란다(오른쪽 골대가 왼쪽으로 넓어짐).
   function resizeRoi(dim, dir) {
+    const b = state.roi.boxes[activeRoiIdx()];
+    if (!b) return null;
+    const key = dim === "h" ? "h" : "w";
+    return setRoiSize(key, b[key] + dir * ROI_STEP);
+  }
+  // 선택한 박스의 폭(w)·높이(h)를 정해진 크기로 — 화면 끝에 붙은 박스는 그 끝을, 아니면 중심을 고정
+  function setRoiSize(dim, value) {
     const i = activeRoiIdx();
     const b = state.roi.boxes[i];
     if (!b) return null;
     const key = dim === "h" ? "h" : "w";
-    const size = clamp(Math.round((b[key] + dir * ROI_STEP) * 1000) / 1000, ROI_MIN, ROI_MAX);
+    const size = clamp(Math.round(value * 1000) / 1000, ROI_MIN, ROI_MAX);
     const atStart = b[key === "w" ? "x" : "y"] <= 0.0005;
     const atEnd = b[key === "w" ? "x" : "y"] + b[key] >= 0.9995;
     const c = b[key === "w" ? "x" : "y"] + b[key] / 2;
@@ -1529,10 +1594,7 @@
   });
 
   el.roiPreset.addEventListener("click", async () => {
-    state.roi.boxes = [
-      { id: ++state.seq, x: 0.0, y: 0.22, w: 0.2, h: 0.68, touched: Date.now() },
-      { id: ++state.seq, x: 0.8, y: 0.22, w: 0.2, h: 0.68, touched: Date.now() }
-    ];
+    state.roi.boxes = defaultRoiBoxes();
     state.roi.active = 0;
     state.roi.on = true;
     el.roiToggle.checked = true;
@@ -1542,7 +1604,7 @@
     refreshScanBtn();
     await ensureRoiFrame();
     drawRoiFrame();
-    toast("좌우 골대 영역을 잡았어요 — 폭·높이 버튼으로 크기를 맞추세요");
+    toast("좌우 골대 영역을 잡았어요 — 폭·높이 슬라이더로 크기를 맞추세요");
   });
 
   el.roiClear.addEventListener("click", () => {
@@ -1561,13 +1623,13 @@
     selectRoi(Number(btn.dataset.roiBox));
   });
 
-  // 폭 −/＋ · 높이 −/＋ — 누를 때마다 중심을 기준으로 2.5%p씩
-  el.roiNudge.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-roi-dim]");
-    if (!btn || btn.disabled) return;
-    const dim = btn.dataset.roiDim === "h" ? "h" : "w";
-    const dir = Number(btn.dataset.roiDir) < 0 ? -1 : 1;
-    if (resizeRoi(dim, dir)) updateRoiPick();
+  // 폭·높이 슬라이더 — 미는 동안 박스가 바로 따라온다
+  [el.roiW, el.roiH].forEach((input) => {
+    input.addEventListener("input", () => {
+      roiUi.sliding = input.dataset.roiDim;
+      if (setRoiSize(input.dataset.roiDim, Number(input.value) / 100)) updateRoiPick();
+    });
+    input.addEventListener("change", () => { roiUi.sliding = null; updateRoiPick(); });
   });
 
   /* =========================================================
@@ -3169,6 +3231,24 @@
     return kept;
   }
 
+  // 골 위주 모드: 골대 움직임이 함께 있었던 장면 + 가장 큰 환호만 담고, 나머지는 체크 해제
+  function applyGoalMode(list) {
+    list.forEach((c) => {
+      if (c.basis === "both") {
+        const m = clamp((c.motionZ || 0) / GOAL.motionFull, 0, 1);
+        const score = 0.5 * c.strength + 0.5 * m;    // 소리 반 · 골대 움직임 반
+        c.label = autoLabel(score);
+        c.included = true;
+      } else if (c.strength >= GOAL.loudKeep) {
+        c.included = true;                           // 골대 움직임은 안 보였지만 가장 큰 환호급
+      } else {
+        c.label = "🔊 환호만";
+        c.included = false;
+      }
+    });
+    return list;
+  }
+
   // 한 쿼터의 클립 목록(시작 순)에서 겹침을 없앤다
   //  - 합쳐도 CLIP_JOIN_MAX초 이하면 한 클립으로 (라벨·근거는 더 강한 쪽)
   //  - 더 길어지면 뒤 클립의 시작을 앞 클립 끝으로 당겨 겹친 부분만 뺀다
@@ -3179,11 +3259,24 @@
       const last = out[out.length - 1];
       if (!last || c.start >= last.end - 0.05) { out.push(c); return; }
       const joinedLen = Math.max(last.end, c.end) - last.start;
+      // 골 위주 모드에서 '담김'과 '빼 둠'이 겹치면 합치지 않는다 — 합치면 빼 둔 장면이 다시 딸려 들어온다.
+      // 겹친 구간은 담긴 쪽이 갖고, 빼 둔 쪽은 남은 부분만 따로 둔다.
+      if (c.included !== last.included) {
+        if (c.included && !last.included) {
+          last.end = c.start;                          // 앞의 빼 둔 클립을 담긴 클립 시작까지 줄인다
+          if (last.end - last.start < 1) out.pop();
+          out.push(c);
+        } else {
+          c.start = last.end;                          // 뒤의 빼 둔 클립은 담긴 클립 끝부터
+          if (c.end - c.start >= 1) out.push(c);
+        }
+        return;
+      }
       if (joinedLen <= CLIP_JOIN_MAX || c.end <= last.end) {
         const strong = c.strength > last.strength ? c : last;
         last.end = Math.max(last.end, c.end);
         last.peak = strong.peak;
-        last.strength = strong.strength;
+        last.strength = Math.max(last.strength, c.strength);
         last.label = strong.label;
         last.audioZ = Math.max(last.audioZ || 0, c.audioZ || 0);
         if (c.motionZ != null) last.motionZ = Math.max(last.motionZ || 0, c.motionZ);
@@ -3248,6 +3341,7 @@
 
     // 골대 박스가 없거나 토글이 꺼져 있으면 기존 오디오 단독 분석
     const roiOn = state.roi.on && state.roi.boxes.length > 0;
+    const goalOn = state.goalMode && roiOn;
     if (state.roi.on && !state.roi.boxes.length) {
       toast("골대 영역이 없어 소리만으로 찾을게요", true);
     }
@@ -3331,6 +3425,7 @@
             included: true, manual: false
           });
         });
+        if (goalOn && motion) applyGoalMode(fileClips);
         // 같은 쿼터에서 겹치는 클립은 합치거나 잘라서, 합친 영상에 같은 장면이 두 번 나오지 않게
         resolveOverlaps(fileClips).forEach((c) => autoClips.push(c));
 
@@ -3387,13 +3482,13 @@
 
     // 분석이 끝나면 후보 단계로 자동 이동 — 탭으로 언제든 되돌아올 수 있다
     state.scanned = true;
-    buildCandNote(autoClips, failures, motionFails, roiOn, partials);
+    buildCandNote(autoClips, failures, motionFails, roiOn, partials, goalOn);
     updateTabs();
     setStep(3);
   }
 
   // 3단계 첫 줄에 남기는 분석 요약
-  function buildCandNote(autoClips, failures, motionFails, roiOn, partials) {
+  function buildCandNote(autoClips, failures, motionFails, roiOn, partials, goalOn) {
     const cnt = (b) => autoClips.filter((c) => c.basis === b).length;
     let html = "";
     if (failures.length && !autoClips.length) {
@@ -3408,6 +3503,13 @@
       html = "방금 분석에서 <b>" + autoClips.length + "개</b>를 잡았어요 · 🔊 환호 <b>" + cnt("audio") + "</b>";
       if (roiOn) {
         html += " · 🥅 골대+소리 <b>" + cnt("both") + "</b>";
+      }
+      if (goalOn) {
+        const off = autoClips.filter((c) => !c.included).length;
+        html += "<br />⚽ <b>골 위주</b>: <b>" + (autoClips.length - off) + "개</b>를 담고, 소리만 큰 " +
+          "<b>" + off + "개</b>는 체크를 꺼 뒀어요 · 필요한 장면만 체크해서 넣으세요.";
+      } else if (state.goalMode && !roiOn) {
+        html += "<br />골 장면 위주로 담으려면 <b>2. 분석</b>에서 골대 박스를 켜 주세요.";
       }
       if (roiOn && motionFails.length) html += "<br />골대 움직임을 읽지 못한 영상: " + motionFails.join(", ");
     }
@@ -3886,6 +3988,15 @@
    * =======================================================*/
   applyTheme(themeMode);
   loadRoi();
+  try { if (localStorage.getItem(GOAL_KEY) === "0") state.goalMode = false; } catch (e) {}
+  el.goalToggle.checked = state.goalMode;
+  el.goalToggle.addEventListener("change", () => {
+    state.goalMode = el.goalToggle.checked;
+    try { localStorage.setItem(GOAL_KEY, state.goalMode ? "1" : "0"); } catch (e) {}
+    if (state.goalMode && !(state.roi.on && state.roi.boxes.length)) {
+      toast("골 위주로 잡으려면 골대 박스를 켜고 골대 위치에 맞춰 주세요");
+    }
+  });
   el.roiToggle.checked = state.roi.on;
   el.roiBody.hidden = !state.roi.on;
   buildEditLabels();
@@ -3921,6 +4032,9 @@
     exportSegments: exportSegments,
     drawRoi: drawRoiFrame,
     resizeRoi: resizeRoi,
+    setRoiSize: setRoiSize,
+    applyGoalMode: applyGoalMode,
+    GOAL: GOAL,
     selectRoi: selectRoi,
     ROI_STEP: ROI_STEP, ROI_MIN: ROI_MIN, ROI_MAX: ROI_MAX,
     setStep: setStep,

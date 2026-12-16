@@ -103,6 +103,10 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     pg.on("console", lambda m: errors.append(["console:" + m.type, m.text]) if m.type in ("error",) else None)
     pg.on("pageerror", lambda e: errors.append(["pageerror", str(e)]))
     await pg.goto(f"http://127.0.0.1:{PORT}/index.html")
+    # 2026-12-17부터 처음 쓰는 사람은 골대 박스가 켜진 채 시작한다(goal_mode_check.py 가 확인).
+    # 이 흐름은 '박스 꺼짐 → 켜고 그리기'부터 보므로 꺼진 빈 상태를 저장해 두고 다시 연다
+    await pg.evaluate("localStorage.setItem('fhc_roi_v1', JSON.stringify({on:false, boxes:[]}))")
+    await pg.reload()
     await pg.wait_for_timeout(400)
 
     log = {}
@@ -182,32 +186,39 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     log['roi_hint'] = await pg.inner_text('#roiHint')
     log['roi_on_label'] = (await pg.inner_text('#scanBtn')).strip()
 
-    # 박스 선택 칩 + 폭/높이 버튼 (2026-12-16 추가) — 2번 박스를 골라 폭을 넓히고 높이를 줄인다
+    # 박스 선택 칩 + 폭/높이 슬라이더 (2026-12-17 버튼 → 슬라이더) — 2번 박스를 골라 폭을 넓히고 높이를 줄인다
     log['roi_pick'] = await pg.evaluate("""(() => {
         const chips = [...document.querySelectorAll('#roiPick .roi-chip')];
         return {shown: !document.getElementById('roiPick').hidden && !document.getElementById('roiNudge').hidden,
                 m: chips.map(e => e.textContent.trim()), on: chips.map(e => e.classList.contains('on')),
-                nudge: [...document.querySelectorAll('#roiNudge button')].map(e => e.textContent.trim())};
+                nudge: [...document.querySelectorAll('#roiNudge input[type=range]')].map(e => e.id)};
     })()""")
+    async def slide(dim, pct):
+        await pg.evaluate("""([dim, pct]) => {
+            const i = document.getElementById(dim === 'h' ? 'roiH' : 'roiW');
+            i.value = String(+i.value + pct);
+            i.dispatchEvent(new Event('input', {bubbles: true}));
+            i.dispatchEvent(new Event('change', {bubbles: true}));
+        }""", [dim, pct])
     before_resize = await roi_boxes(pg)
     await pg.click('#roiPick [data-roi-box="1"]')
     await pg.wait_for_timeout(150)
     log['roi_active_after_chip'] = await pg.evaluate("__fhc.state.roi.active")
-    await pg.click('#roiNudge [data-roi-dim="w"][data-roi-dir="1"]')
-    await pg.click('#roiNudge [data-roi-dim="h"][data-roi-dir="-1"]')
+    await slide('w', 2.5)
+    await slide('h', -2.5)
     await pg.wait_for_timeout(200)
     after_resize = await roi_boxes(pg)
     log['roi_resize'] = {'before': before_resize, 'after': after_resize}
     log['roi_resize_ok'] = (log['roi_pick']['shown']
                             and log['roi_pick']['m'] == ['1번 박스', '2번 박스']
-                            and len(log['roi_pick']['nudge']) == 4
+                            and log['roi_pick']['nudge'] == ['roiW', 'roiH']
                             and log['roi_active_after_chip'] == 1
                             and abs(after_resize[1]['w'] - (before_resize[1]['w'] + 0.025)) < 0.003
                             and abs(after_resize[1]['h'] - (before_resize[1]['h'] - 0.025)) < 0.003
                             and after_resize[0] == before_resize[0])
     # 원래 박스로 되돌려 두고 스캔
-    await pg.click('#roiNudge [data-roi-dim="w"][data-roi-dir="-1"]')
-    await pg.click('#roiNudge [data-roi-dim="h"][data-roi-dir="1"]')
+    await slide('w', -2.5)
+    await slide('h', 2.5)
     await pg.wait_for_timeout(200)
     log['roi_boxes_restored'] = await roi_boxes(pg)
     log['roi_restore_ok'] = log['roi_boxes_restored'] == before_resize

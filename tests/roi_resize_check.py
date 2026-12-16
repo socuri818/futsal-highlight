@@ -14,7 +14,7 @@
     python3 tests/roi_resize_check.py                 # 합성 영상(/workspace/tmp-fh/case/test_q1.mp4)
     FHC_REAL=/workspace/attachments/<날짜>/<영상>.mp4 python3 tests/roi_resize_check.py
 """
-import asyncio, http.server, socketserver, threading, os, functools, json
+import asyncio, http.server, socketserver, threading, os, functools, json, re
 
 from playwright.async_api import async_playwright
 
@@ -67,8 +67,28 @@ async def pix(pg, nx, ny):
     }""", [nx, ny])
 
 
+NUDGE = re.compile(r'#roiNudge \[data-roi-dim="(w|h)"\]\[data-roi-dir="(-?1)"\]')
+
+
 async def click(pg, sel):
+    # 2026-12-17: 폭·높이 ± 버튼 → 슬라이더. 예전 '한 번 누름'(2.5%p)을 슬라이더 한 칸 밀기로 바꿔 같은 검사를 돌린다
+    m = NUDGE.fullmatch(sel)
+    if m:
+        await slide_by(pg, m.group(1), int(m.group(2)) * 2.5)
+        return
     await pg.click(sel)
+    await pg.wait_for_timeout(120)
+
+
+async def slide_by(pg, dim, pct):
+    """슬라이더를 pct(%p)만큼 민 것처럼 값을 바꾸고 input·change 이벤트를 보낸다"""
+    await pg.evaluate("""([dim, pct]) => {
+        const i = document.getElementById(dim === 'h' ? 'roiH' : 'roiW');
+        if (i.disabled) return;
+        i.value = String(Math.min(+i.max, Math.max(+i.min, +i.value + pct)));
+        i.dispatchEvent(new Event('input', {bubbles: true}));
+        i.dispatchEvent(new Event('change', {bubbles: true}));
+    }""", [dim, pct])
     await pg.wait_for_timeout(120)
 
 
@@ -105,6 +125,14 @@ async def main():
         pg.on("console", lambda m: errors.append(["console:" + m.type, m.text]) if m.type == "error" else None)
         pg.on("pageerror", lambda e: errors.append(["pageerror", str(e)]))
         await pg.goto(f"http://127.0.0.1:{PORT}/futsal-highlight/index.html")
+        # 처음 쓰는 사람은 골 위주 모드를 위해 좌우 박스가 켜진 채 시작한다 (2026-12-17)
+        out['first_use'] = await pg.evaluate(
+            "({on: __fhc.state.roi.on, n: __fhc.state.roi.boxes.length, goal: __fhc.state.goalMode,"
+            " goalChecked: document.getElementById('goalToggle').checked})")
+        C['first_use_default'] = out['first_use'] == {'on': True, 'n': 2, 'goal': True, 'goalChecked': True}
+        # 이 검사는 '박스 없음 → 그리기' 흐름부터 보므로 꺼진 빈 상태를 저장해 두고 다시 연다
+        await pg.evaluate("localStorage.setItem('fhc_roi_v1', JSON.stringify({on:false, boxes:[]}))")
+        await pg.reload()
         await pg.wait_for_timeout(400)
         await pg.set_input_files('#fileInput', REAL)
         await wait_for(pg, "window.__fhc && __fhc.state.files.length===1 && __fhc.state.files[0].duration>0")
@@ -224,9 +252,9 @@ async def main():
             "[...document.querySelectorAll('#roiPick .roi-chip')].map(e=>[e.disabled, e.classList.contains('on')])")
         C['second_chip_disabled'] = out['single_box_chips'][1][0] is True
 
-        # ---------- 모바일 배치: 4개 버튼이 한 줄, 가로 스크롤 없음 ----------
+        # ---------- 모바일 배치: 폭·높이 슬라이더 두 줄, 가로 스크롤 없음 ----------
         out['layout'] = await pg.evaluate("""(() => {
-            const n = [...document.querySelectorAll('#roiNudge button')];
+            const n = [...document.querySelectorAll('#roiNudge input[type=range]')];
             const r = n.map(e => e.getBoundingClientRect());
             return {
               viewport: window.innerWidth,
@@ -238,14 +266,40 @@ async def main():
               leftMost: Math.round(Math.min(...r.map(x => x.left))),
               pickRows: new globalThis.Set([...document.querySelectorAll('#roiPick .roi-chip')]
                           .map(e => Math.round(e.getBoundingClientRect().top))).size,
-              labels: n.map(e => e.textContent.trim())
+              labels: [...document.querySelectorAll('#roiNudge .roi-slider .lab')].map(e => e.textContent.trim())
             };
         })()""")
         L = out['layout']
-        C['layout_mobile'] = (L['rows'] == 1 and L['pickRows'] == 1
+        C['layout_mobile'] = (L['rows'] == 2 and L['pickRows'] == 1
                               and L['docScrollW'] <= L['viewport']
                               and L['rightMost'] <= L['viewport'] and L['leftMost'] >= 0
-                              and all(w > 40 for w in L['widths']))
+                              and all(w > 150 for w in L['widths'])
+                              and L['labels'] == ['폭', '높이'])
+
+        # ---------- 실제로 손가락처럼 슬라이더 손잡이를 끌어 본다 ----------
+        await click(pg, '#roiPick [data-roi-box="0"]')
+        b0 = (await boxes(pg))[0]
+        rect = await pg.evaluate("(()=>{const r=document.getElementById('roiW').getBoundingClientRect();"
+                                 "return [r.left,r.top,r.width,r.height];})()")
+        frac = (b0['w'] * 100 - 4) / (80 - 4)
+        sx = rect[0] + 13 + frac * (rect[2] - 26)
+        sy = rect[1] + rect[3] / 2
+        await pg.mouse.move(sx, sy)
+        await pg.mouse.down()
+        for k in range(1, 9):
+            await pg.mouse.move(sx + k * 5, sy)
+            await pg.wait_for_timeout(16)
+        await pg.mouse.up()
+        await pg.wait_for_timeout(200)
+        b0b = (await boxes(pg))[0]
+        out['slider_drag'] = {'before': b0, 'after': b0b,
+                              'label': await pg.inner_text('#roiWVal')}
+        C['slider_drag_ok'] = (b0b['w'] > b0['w'] + 0.02 and abs(b0b['x']) < 0.001
+                               and out['slider_drag']['label'] == str(round(b0b['w'] * 100)) + '%')
+        # 원래 폭으로 되돌린다
+        await pg.evaluate("(w)=>{const i=document.getElementById('roiW');i.value=String(w*100);"
+                          "i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));}",
+                          b0['w'])
         C['labels'] = L['labels']
         out['layout_ok'] = C['layout_mobile']
 
@@ -293,13 +347,15 @@ async def main():
         await wait_for(vpg, "window.__fhc && __fhc.state.files.length===1 && __fhc.state.files[0].duration>0")
         await vpg.click('#toStep2')
         await vpg.wait_for_timeout(250)
-        await vpg.click('.roi-head .switch')
+        # 처음 쓰는 사람은 골대 박스가 이미 켜져 있다 (2026-12-17) — 꺼져 있을 때만 켠다
+        if not await vpg.evaluate("__fhc.state.roi.on"):
+            await vpg.click('.roi-head .switch')
         await wait_for(vpg, "__fhc.state.roi.on===true && document.getElementById('roiCanvas').width>320")
         await vpg.click('#roiPreset')
         await vpg.wait_for_timeout(700)
         out['visual_preset'] = await boxes(vpg)
         await click(vpg, '#roiPick [data-roi-box="0"]')
-        # 1번(왼쪽) 골대를 두 단계 넓히고 한 단계 낮춤 — 버튼을 누른 결과가 화면에 보이도록
+        # 1번(왼쪽) 골대를 두 단계 넓히고 한 단계 낮춤 — 슬라이더를 민 결과가 화면에 보이도록
         await click(vpg, '#roiNudge [data-roi-dim="w"][data-roi-dir="1"]')
         await click(vpg, '#roiNudge [data-roi-dim="w"][data-roi-dir="1"]')
         await click(vpg, '#roiNudge [data-roi-dim="h"][data-roi-dir="-1"]')
