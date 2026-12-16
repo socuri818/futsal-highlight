@@ -61,9 +61,14 @@
   `ftyp` + 오디오 `trak`만 남긴 `moov` + 오디오 `mdat` 로 **작은 오디오 전용 MP4**를 다시 조립합니다.
   영상 데이터(`mdat`)는 한 바이트도 메모리로 오지 않습니다(1.02GB 파일 → 0.9MB 읽음, 0.4초).
   그 작은 MP4만 `decodeAudioData`에 넘기므로 아이폰 Safari 탭 메모리 상한과 무관합니다.
-  `moov`가 파일 뒤에 있는 경우·`co64`·MOV 모두 지원하고, 쪼개 저장된 MP4(`moof`)나 MP4가 아닌
-  형식(WebM 등)은 **350MB 이하일 때만** 예전처럼 `arrayBuffer()`로 읽고, 그보다 크면 OOM을 막기 위해
-  `MP4/MOV가 아니거나 350MB 초과` 안내와 함께 건너뜁니다.
+  `moov`가 파일 뒤에 있는 경우·`co64`·MOV 모두 지원합니다.
+  **쪼개 저장된 MP4(`moof`+`mdat` 반복, 편집 앱·일부 녹화 앱이 내보내는 형식)도 크기와 상관없이** 같은
+  방식으로 읽습니다(2026-12-16 추가): `moof`(수 KB)만 읽어 `tfhd`/`trun`/`trex`로 오디오 샘플 위치·크기·길이를
+  모으고, `stts`/`stsc`/`stsz`/`stco`를 새로 쓴 평범한 오디오 MP4로 다시 조립합니다(`mvex` 제거, `mdhd`·`tkhd`·`mvhd`
+  길이 보정). 예전에는 이런 파일이 350MB를 넘으면 `too-large`로 건너뛰었습니다.
+  최상위 순회가 `moov` 앞에서 끊기는 파일은 끝 32MB에서 `moov` 서명을 직접 찾습니다.
+  MP4가 아닌 형식(WebM 등)은 **350MB 이하일 때만** 예전처럼 `arrayBuffer()`로 읽고, 그보다 크면 OOM을 막기 위해
+  건너뜁니다. 이때 안내에 **진짜 실패 원인**(`extract:fragmented` 등)도 함께 표시합니다.
 - **분석**: `OfflineAudioContext`(8kHz)로 `decodeAudioData` → 0.5초 창 RMS → `중앙값 + k·MAD`
   (민감 2.5 / 보통 3.5 / 큰 환호만 5.2, `MAD`는 `median(|rms−median|)·1.4826`에
   `median·0.15`·`0.004` 바닥값을 둔 로버스트 표준편차) → 국소 최대 후보 → 5초 이내 병합(사이 음량이
@@ -171,6 +176,12 @@
   모든 소리 피크가 클립 안에 들어가고, 합친 영상 39.4초 = 선택 구간 39.0초(반복 없음).
   `e2e_test.py` 데스크톱·모바일 ALL PASS, 콘솔 에러 0건.
 
+- **쪼개 저장된 MP4(2026-12-16, 아이폰 Safari 제보 `too-large`)**: 샘플 영상을 4가지 방식(default-base-is-moof,
+  명시적 base offset, 오디오·영상 별도 moof, MOV)으로 쪼개 저장해 모두 추출·디코딩 성공, 원본과 같은 피크 4개.
+  **464MB · 20분** fragmented MP4도 10MB만 추출해 4.8초에 디코딩(예전 버전은 같은 파일에서
+  `too-large · extract:fragmented`로 건너뜀). `audio_extract_check.py`의 `co64` 항목은 이 작업 환경에서
+  변경 전부터 실패하던 항목이라 별도로 남겨 둡니다.
+
 ### 테스트 다시 돌리기
 
 ```bash
@@ -185,6 +196,9 @@ python3 tests/audio_extract_check.py
 # 자동 구간: 겹침 0 · 소리 피크 누락 0 · 시작점(onset-앞 여유) 확인 (기본: samples/ 샘플 영상)
 python3 tests/clip_span_check.py
 FHC_OLD=/tmp/old.html FHC_EXPORT=1 python3 tests/clip_span_check.py  # 예전 버전 비교 + 실제 합치기 길이
+
+# 쪼개 저장된 MP4(fragmented) 4종 + 350MB 초과 파일에서 오디오 추출·디코딩·피크 일치
+python3 tests/fragmented_audio_check.py
 
 # 실제 풋살 영상으로 감도별 후보 확인 (피크 시각·개수·화면 캡처)
 FHC_REAL=/workspace/attachments/<날짜>/<영상>.mp4 python3 tests/real_video_check.py
