@@ -941,6 +941,13 @@
     low:    { k: 5.2, name: "큰 환호만" }
   };
   const MERGE_GAP = 5;   // 초 — 이 안의 인접 피크는 한 장면으로 병합
+  // 구간 잡기 (2026-12-16 "장면을 놓침 · 같은 장면 반복" 개선)
+  //  - 앞 여유는 '가장 큰 순간'이 아니라 소리가 커지기 시작한 순간(onset)부터 센다
+  //  - 이어진 환호는 마지막 피크까지 담고 그 뒤에 뒤 여유를 붙인다
+  //  - 같은 쿼터에서 겹치는 클립은 하나로 합치고(최대 CLIP_JOIN_MAX초), 넘으면 겹친 앞부분만 잘라 낸다
+  const ONSET_Z = 1.0;        // z가 이 값 아래로 떨어지는 곳을 소리 시작점으로 본다
+  const ONSET_BACK = 4;       // 피크에서 최대 이만큼(초)만 거슬러 올라간다
+  const CLIP_JOIN_MAX = 45;   // 겹치는 클립을 합쳤을 때 이 길이(초)까지만 한 클립으로
   // 골대 영역(ROI) 움직임 분석 설정
   const MOTION = {
     shortDur: 180,    // 이 길이 이하 영상은 0.5초 간격으로 훑고, 긴 영상은 0.75초 간격
@@ -2591,15 +2598,18 @@
       const r = w < nWin - 1 ? z[w + 1] : -Infinity;
       if (z[w] >= l && z[w] >= r) {
         const t = w * 0.5 + 0.25;                    // 창 중심 시각
-        raw.push({ idx: w, time: t, loud: t, strength: rms[w], z: z[w] });
+        raw.push({ idx: w, time: t, loud: t, strength: rms[w], z: z[w], firstIdx: w, lastIdx: w });
       }
     }
     // 5초 이내 인접 피크 병합 (가장 큰 피크 기준, 사이 음량이 바닥까지 떨어지면 별개 장면)
+    // 간격은 '가장 큰 피크'가 아니라 묶음의 마지막 피크에서 잰다 — 길게 이어지는 환호가
+    // 중간에 끊겨 같은 장면이 후보 2~3개로 쪼개지지 않게.
     const merged = [];
     raw.forEach((p) => {
       const last = merged[merged.length - 1];
-      const near = last && (p.time - last.time) <= MERGE_GAP;
-      if (near && valley(last.idx, p.idx) > thr * 0.45) {
+      const near = last && (p.idx - last.lastIdx) * 0.5 <= MERGE_GAP;
+      if (near && valley(last.lastIdx, p.idx) > thr * 0.45) {
+        last.lastIdx = p.idx;
         if (p.strength > last.strength) {
           last.idx = p.idx;
           last.time = p.time;
@@ -2609,11 +2619,20 @@
         }
       } else merged.push(p);
     });
+    // 소리가 커지기 시작한 지점: 첫 피크에서 z가 ONSET_Z 아래로 내려갈 때까지 거슬러 간다
+    const onsetOf = (i0) => {
+      let i = i0;
+      const lim = Math.max(0, i0 - Math.round(ONSET_BACK / 0.5));
+      while (i > lim && z[i - 1] >= ONSET_Z) i--;
+      return i * 0.5;                                // 창 시작 시각
+    };
     // 강도 정규화
     const max = merged.reduce((m, p) => Math.max(m, p.strength), 0) || 1;
     return merged.map((p) => ({
       time: p.time,
       loud: p.loud,
+      onset: onsetOf(p.firstIdx),
+      endT: p.lastIdx * 0.5 + 0.5,                   // 마지막 피크 창이 끝나는 시각
       norm: clamp(p.strength / max, 0.05, 1),
       z: p.z
     }));
@@ -2809,6 +2828,29 @@
     return best === -Infinity ? 0 : best;
   }
 
+  // 같은 창에서 골대 움직임이 가장 컸던 시각 (소리보다 먼저 네트가 흔들렸다면 그때부터 담는다)
+  function motionPeakTime(series, t, back, fwd) {
+    if (!series) return null;
+    let best = -Infinity, bt = null;
+    for (let i = 0; i < series.times.length; i++) {
+      const dt = series.times[i] - t;
+      if (dt < -back || dt > fwd) continue;
+      if (series.z[i] > best) { best = series.z[i]; bt = series.times[i]; }
+    }
+    return best >= MOTION.badgeZ ? bt : null;
+  }
+
+  // 후보의 담을 범위(onset ~ endT)에 골대 움직임 시작을 반영
+  function withSpan(c, p, motion) {
+    c.onset = p.onset;
+    c.endT = p.endT;
+    if (motion && c.basis === "both") {
+      const mt = motionPeakTime(motion, p.time, 2.5, 1.5);
+      if (mt != null && mt < c.onset) c.onset = Math.max(0, mt - 0.5);
+    }
+    return c;
+  }
+
   // 감도(k)에 연동된 골대 움직임 문턱 — 민감일수록 소리가 작아도 네트 움직임을 함께 본다
   function motionThresholds(k) {
     if (k <= SENS.high.k) return { boostZ: MOTION.boostZ.high };
@@ -2827,10 +2869,10 @@
     // 1) 소리 피크는 그대로 잡고, 골대 움직임이 컸는지로 근거 배지를 나눈다
     audioPeaks(audio, audio.k).forEach((p) => {
       const mz = motion ? motionZNear(motion, p.time) : null;
-      out.push({
+      out.push(withSpan({
         time: p.time, norm: p.norm, audioZ: p.z, motionZ: mz,
         basis: (mz != null && mz >= MOTION.badgeZ) ? "both" : "audio", rank: 3
-      });
+      }, p, motion));
     });
     if (!motion) return mergeCandidates(out);
     const th = motionThresholds(audio.k);
@@ -2839,10 +2881,10 @@
       if (p.z >= audio.k) return;
       const mz = motionZNear(motion, p.time);
       if (mz >= th.boostZ) {
-        out.push({
+        out.push(withSpan({
           time: p.time, norm: clamp(0.3 + (p.z / audio.k) * 0.35, 0.2, 0.85),
           audioZ: p.z, motionZ: mz, basis: "both", rank: 2
-        });
+        }, p, motion));
       }
     });
     return mergeCandidates(out);
@@ -2858,10 +2900,59 @@
       const bothStrong = last && last.rank === 3 && c.rank === 3;
       if (last && !bothStrong && c.time - last.time <= MERGE_GAP) {
         const better = (c.rank > last.rank) || (c.rank === last.rank && c.norm > last.norm);
+        // 버려지는 쪽이 덮던 범위도 남는 후보가 이어받는다 (장면 앞뒤가 잘리지 않게)
+        const onset = Math.min(last.onset, c.onset), endT = Math.max(last.endT, c.endT);
         if (better) kept[kept.length - 1] = c;
+        kept[kept.length - 1].onset = onset;
+        kept[kept.length - 1].endT = endT;
       } else kept.push(c);
     });
     return kept;
+  }
+
+  // 한 쿼터의 클립 목록(시작 순)에서 겹침을 없앤다
+  //  - 합쳐도 CLIP_JOIN_MAX초 이하면 한 클립으로 (라벨·근거는 더 강한 쪽)
+  //  - 더 길어지면 뒤 클립의 시작을 앞 클립 끝으로 당겨 겹친 부분만 뺀다
+  function resolveOverlaps(list) {
+    const sorted = list.slice().sort((a, b) => a.start - b.start);
+    const out = [];
+    sorted.forEach((c) => {
+      const last = out[out.length - 1];
+      if (!last || c.start >= last.end - 0.05) { out.push(c); return; }
+      const joinedLen = Math.max(last.end, c.end) - last.start;
+      if (joinedLen <= CLIP_JOIN_MAX || c.end <= last.end) {
+        const strong = c.strength > last.strength ? c : last;
+        last.end = Math.max(last.end, c.end);
+        last.peak = strong.peak;
+        last.strength = strong.strength;
+        last.label = strong.label;
+        last.audioZ = Math.max(last.audioZ || 0, c.audioZ || 0);
+        if (c.motionZ != null) last.motionZ = Math.max(last.motionZ || 0, c.motionZ);
+        if (c.basis === "both") last.basis = "both";
+      } else {
+        c.start = last.end;
+        if (c.end - c.start >= 1) out.push(c);
+      }
+    });
+    return out;
+  }
+
+  // 합칠 때 쓰는 구간 목록: 같은 쿼터에서 앞 클립과 겹치는 부분은 건너뛴다
+  // (직접 추가·편집으로 생긴 겹침도 합친 영상에서 반복되지 않게)
+  function exportSegments(clips) {
+    const segs = [];
+    let prev = null;
+    clips.forEach((c) => {
+      let s = c.start;
+      if (prev && prev.fileId === c.fileId && s < prev.end) s = prev.end;
+      if (c.end - s > 0.2) {
+        segs.push({ clip: c, start: s, end: c.end });
+        prev = { fileId: c.fileId, end: c.end };
+      } else if (prev && prev.fileId === c.fileId) {
+        prev.end = Math.max(prev.end, c.end);
+      }
+    });
+    return segs;
   }
 
   function autoLabel(norm) {
@@ -2961,16 +3052,22 @@
         }
 
         const dur = (audio && audio.duration) || f.duration || 0;
+        const fileClips = [];
         buildCandidates(audio, motion, state.sens).forEach((p) => {
-          const start = clamp(p.time - state.pre, 0, Math.max(0, dur - 1));
-          const end = clamp(p.time + state.post, start + 0.5, dur || start + state.post);
-          autoClips.push({
+          // 앞 여유는 소리가 커지기 시작한 순간부터, 뒤 여유는 이어진 환호의 마지막 피크부터
+          const from = p.onset != null ? p.onset : p.time;
+          const to = p.endT != null ? p.endT : p.time;
+          const start = clamp(from - state.pre, 0, Math.max(0, dur - 1));
+          const end = clamp(to + state.post, start + 0.5, dur || start + state.post);
+          fileClips.push({
             id: ++state.seq, fileId: f.id, peak: p.time, start: start, end: end,
             strength: clamp(p.norm, 0.05, 1), label: autoLabel(p.norm),
             basis: p.basis, audioZ: p.audioZ, motionZ: p.motionZ,
             included: true, manual: false
           });
         });
+        // 같은 쿼터에서 겹치는 클립은 합치거나 잘라서, 합친 영상에 같은 장면이 두 번 나오지 않게
+        resolveOverlaps(fileClips).forEach((c) => autoClips.push(c));
 
         setScanProgress((i + 1) / N, (i + 1) + "/" + N + " 쿼터 분석 완료");
         audio = null;
@@ -3143,7 +3240,10 @@
 
   function updateSelSummary() {
     const sel = state.clips.filter((c) => c.included);
-    const total = sel.reduce((s, c) => s + Math.max(0, c.end - c.start), 0);
+    // 겹치는 부분은 합칠 때 한 번만 들어가므로 총 길이도 그 기준으로
+    const ordered = sel.filter((c) => c.end - c.start > 0.2).slice()
+      .sort((a, b) => (orderOf(a.fileId) - orderOf(b.fileId)) || (a.start - b.start));
+    const total = exportSegments(ordered).reduce((s, g) => s + (g.end - g.start), 0);
     el.selCount.textContent = sel.length;
     el.selDur.textContent = fmtDur(total);
     el.expSel.textContent = sel.length;
@@ -3270,6 +3370,8 @@
       .slice()
       .sort((a, b) => (orderOf(a.fileId) - orderOf(b.fileId)) || (a.start - b.start));
     if (!clips.length) { toast("합칠 하이라이트를 먼저 선택하세요", true); return; }
+    // 같은 쿼터에서 겹치는 부분은 한 번만 녹화한다
+    const segs = exportSegments(clips);
 
     const mime = pickMime();
     if (!mime || typeof HTMLCanvasElement.prototype.captureStream !== "function") {
@@ -3325,8 +3427,8 @@
       v.src = first.url; v.dataset.fid = String(first.id);
       await waitEvent(v, "loadedmetadata", 12000);
     }
-    try { v.currentTime = clips[0].start; } catch (e) {}
-    await seekTo(v, clips[0].start);
+    try { v.currentTime = segs[0].start; } catch (e) {}
+    await seekTo(v, segs[0].start);
 
     const canvasStream = canvas.captureStream(30);
     const audioTrack = xDest.stream.getAudioTracks()[0];
@@ -3356,18 +3458,19 @@
 
     rec.start(1000);
 
-    const totalDur = clips.reduce((s, c) => s + (c.end - c.start), 0);
+    const totalDur = segs.reduce((s, g) => s + (g.end - g.start), 0);
     let done = 0;
     const t0 = Date.now();
 
-    for (let i = 0; i < clips.length; i++) {
-      const c = clips[i];
+    for (let i = 0; i < segs.length; i++) {
+      const c = segs[i].clip;
+      const segStartT = segs[i].start, segEndT = segs[i].end;
       const f = fileById(c.fileId);
       if (!f) continue;
-      const segDur = c.end - c.start;
+      const segDur = segEndT - segStartT;
       currentBadgeText = orderOf(c.fileId) + "Q · " + c.label;
       currentBadgeColor = BADGE_COLORS[c.label.replace(/^[^\s]+\s/, "").trim()] || "#4ADE80";
-      setExpProgress(done / totalDur, "클립 " + (i + 1) + "/" + clips.length + " 녹화 중…");
+      setExpProgress(done / totalDur, "클립 " + (i + 1) + "/" + segs.length + " 녹화 중…");
       await nextFrame();
 
       if (v.dataset.fid !== String(f.id)) {
@@ -3375,18 +3478,18 @@
         v.src = f.url; v.dataset.fid = String(f.id);
         await waitEvent(v, "loadedmetadata", 12000);
       }
-      await seekTo(v, c.start);
+      await seekTo(v, segStartT);
 
       try { await v.play(); } catch (e) {}
       const segStart = Date.now();
       await new Promise((resolve) => {
         const tick = () => {
-          const pos = (v.currentTime || 0) - c.start;
+          const pos = (v.currentTime || 0) - segStartT;
           const frac = Math.min(1, Math.max(0, pos / segDur));
           setExpProgress((done + frac * segDur) / totalDur,
-            "클립 " + (i + 1) + "/" + clips.length + " 녹화 중… (" + Math.round(frac * 100) + "%)");
+            "클립 " + (i + 1) + "/" + segs.length + " 녹화 중… (" + Math.round(frac * 100) + "%)");
           const stalled = (Date.now() - segStart) / 1000 > segDur * 2.5 + 8;
-          if (v.ended || v.currentTime >= c.end - 0.04 || stalled) {
+          if (v.ended || v.currentTime >= segEndT - 0.04 || stalled) {
             v.pause();
             resolve();
           } else requestAnimationFrame(tick);
@@ -3394,7 +3497,7 @@
         requestAnimationFrame(tick);
       });
       done += segDur;
-      setExpProgress(done / totalDur, "클립 " + (i + 1) + "/" + clips.length + " 녹화 중…");
+      setExpProgress(done / totalDur, "클립 " + (i + 1) + "/" + segs.length + " 녹화 중…");
     }
 
     // 마무리
@@ -3545,6 +3648,8 @@
     motionThresholds: motionThresholds,
     MOTION: MOTION,
     buildCandidates: buildCandidates,
+    resolveOverlaps: resolveOverlaps,
+    exportSegments: exportSegments,
     drawRoi: drawRoiFrame,
     resizeRoi: resizeRoi,
     selectRoi: selectRoi,
