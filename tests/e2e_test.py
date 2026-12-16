@@ -182,6 +182,36 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     log['roi_hint'] = await pg.inner_text('#roiHint')
     log['roi_on_label'] = (await pg.inner_text('#scanBtn')).strip()
 
+    # 박스 선택 칩 + 폭/높이 버튼 (2026-12-16 추가) — 2번 박스를 골라 폭을 넓히고 높이를 줄인다
+    log['roi_pick'] = await pg.evaluate("""(() => {
+        const chips = [...document.querySelectorAll('#roiPick .roi-chip')];
+        return {shown: !document.getElementById('roiPick').hidden && !document.getElementById('roiNudge').hidden,
+                m: chips.map(e => e.textContent.trim()), on: chips.map(e => e.classList.contains('on')),
+                nudge: [...document.querySelectorAll('#roiNudge button')].map(e => e.textContent.trim())};
+    })()""")
+    before_resize = await roi_boxes(pg)
+    await pg.click('#roiPick [data-roi-box="1"]')
+    await pg.wait_for_timeout(150)
+    log['roi_active_after_chip'] = await pg.evaluate("__fhc.state.roi.active")
+    await pg.click('#roiNudge [data-roi-dim="w"][data-roi-dir="1"]')
+    await pg.click('#roiNudge [data-roi-dim="h"][data-roi-dir="-1"]')
+    await pg.wait_for_timeout(200)
+    after_resize = await roi_boxes(pg)
+    log['roi_resize'] = {'before': before_resize, 'after': after_resize}
+    log['roi_resize_ok'] = (log['roi_pick']['shown']
+                            and log['roi_pick']['m'] == ['1번 박스', '2번 박스']
+                            and len(log['roi_pick']['nudge']) == 4
+                            and log['roi_active_after_chip'] == 1
+                            and abs(after_resize[1]['w'] - (before_resize[1]['w'] + 0.025)) < 0.003
+                            and abs(after_resize[1]['h'] - (before_resize[1]['h'] - 0.025)) < 0.003
+                            and after_resize[0] == before_resize[0])
+    # 원래 박스로 되돌려 두고 스캔
+    await pg.click('#roiNudge [data-roi-dim="w"][data-roi-dir="-1"]')
+    await pg.click('#roiNudge [data-roi-dim="h"][data-roi-dir="1"]')
+    await pg.wait_for_timeout(200)
+    log['roi_boxes_restored'] = await roi_boxes(pg)
+    log['roi_restore_ok'] = log['roi_boxes_restored'] == before_resize
+
     # ---------- Step 2 → 자동 Step 3 ----------
     sc = await scan(pg)
     log['scan_ok'] = sc['ok']
@@ -194,6 +224,10 @@ async def run_flow(browser, label, vp, shot_path, out_video):
                     for c in st['clips']]
     log['basis_counts'] = {b: sum(1 for c in log['clips'] if c['basis'] == b) for b in ('audio', 'both', 'motion')}
     log['clip_badges_dom'] = await pg.eval_on_selector_all('.clip .basis', "els=>els.map(e=>e.textContent)")
+    # 🥅 문전 움직임(움직임 단독)은 2026-12-16부터 쓰지 않는다 — 소리 없는 후보가 0개인지
+    log['no_motion_basis'] = (log['basis_counts']['motion'] == 0
+                              and all('문전' not in t for t in log['clip_badges_dom'])
+                              and '문전' not in (await pg.inner_text('#candNote')))
     log['cand_note'] = (await pg.inner_text('#candNote')).strip()
     log['tab3_badge'] = (await pg.inner_text('[data-tab-badge="3"]')).strip()
     log['tab2_badge'] = (await pg.inner_text('[data-tab-badge="2"]')).strip()

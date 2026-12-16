@@ -310,6 +310,35 @@
   .roi-stage canvas { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
   .roi-tools { display: flex; gap: 8px; margin-top: 8px; }
   .roi-tools .btn { flex: 1; }
+  /* 박스 선택 칩 + 폭/높이 크기 조절 — 아이폰에서 드래그로 크기 맞추기 어려워 버튼으로 */
+  .roi-pick { display: flex; gap: 6px; margin-top: 8px; }
+  .roi-chip {
+    flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px;
+    height: 38px; padding: 0 8px; border-radius: var(--radius-pill);
+    border: 1.5px solid var(--line-strong); background: var(--surface);
+    font-family: inherit; font-size: 12px; font-weight: 700; color: var(--muted);
+    cursor: pointer; transition: background .15s, border-color .15s, color .15s, transform .1s;
+  }
+  .roi-chip:active { transform: scale(0.97); }
+  .roi-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
+  .roi-chip[data-roi-box="0"] .dot { color: #10B981; }
+  .roi-chip[data-roi-box="1"] .dot { color: #0EA5E9; }
+  .roi-chip.on { color: var(--mint-ink); border-color: var(--green); background: var(--mint); }
+  .roi-chip:disabled { opacity: .38; cursor: not-allowed; }
+  .roi-nudge {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+    margin-top: 6px;
+  }
+  .roi-nudge button {
+    display: flex; align-items: center; justify-content: center; gap: 3px;
+    height: 40px; padding: 0 2px; border-radius: 12px;
+    border: 1px solid var(--line-strong); background: var(--surface-2);
+    font-family: inherit; font-size: 13px; font-weight: 800; color: var(--ink);
+    cursor: pointer; white-space: nowrap; transition: transform .1s, background .15s;
+  }
+  .roi-nudge button:active { transform: scale(0.96); background: var(--mint); }
+  .roi-nudge button em { font-style: normal; font-size: 11px; font-weight: 700; color: var(--muted); }
+  .roi-nudge button:disabled { opacity: .38; cursor: not-allowed; }
   .basis {
     display: inline-flex; align-items: center; gap: 3px;
     padding: 3px 8px; border-radius: var(--radius-pill);
@@ -318,7 +347,6 @@
   }
   .basis.b-both { background: var(--mint); color: var(--mint-ink); border-color: var(--mint-line); }
   .basis.b-audio { background: var(--rose-chip); color: var(--rose-ink); }
-  .basis.b-motion { background: var(--amber-chip); color: var(--amber-ink); }
 
   /* ---------- 버튼 ---------- */
   .btn {
@@ -691,7 +719,7 @@
           <div class="roi-head">
             <div class="opt-txt">
               <div class="t">🥅 골대 앞 움직임 함께 보기</div>
-              <div class="d">소리가 작거나 없어도 골네트 움직임으로 잡을 수 있어요. <b>골네트까지 포함해 박스를 그려 주세요</b></div>
+              <div class="d">소리가 크게 터진 순간 골대 박스 안이 크게 출렁이면 <b>골대+소리</b>로 우선 잡아요. <b>골네트까지 포함해 박스를 그려 주세요</b></div>
             </div>
             <label class="switch">
               <input type="checkbox" id="roiToggle" />
@@ -702,11 +730,21 @@
           <div class="roi-body" id="roiBody" hidden>
             <div class="roi-empty" id="roiEmpty">쿼터 영상을 먼저 등록하면 첫 프레임이 여기 보여요. 그 위에 골대와 골네트를 함께 손가락으로 칠하세요.</div>
             <div class="roi-stage" id="roiStage" hidden><canvas id="roiCanvas" aria-label="골대 영역 지정"></canvas></div>
+            <div class="roi-pick" id="roiPick" hidden role="group" aria-label="크기를 조절할 박스 선택">
+              <button class="roi-chip" type="button" data-roi-box="0" aria-pressed="true"><span class="dot"></span>1번 박스</button>
+              <button class="roi-chip" type="button" data-roi-box="1" aria-pressed="false"><span class="dot"></span>2번 박스</button>
+            </div>
+            <div class="roi-nudge" id="roiNudge" hidden role="group" aria-label="선택한 박스 크기 조절">
+              <button type="button" data-roi-dim="w" data-roi-dir="-1" aria-label="선택한 박스 폭 줄이기"><em>폭</em> −</button>
+              <button type="button" data-roi-dim="w" data-roi-dir="1" aria-label="선택한 박스 폭 늘리기"><em>폭</em> ＋</button>
+              <button type="button" data-roi-dim="h" data-roi-dir="-1" aria-label="선택한 박스 높이 줄이기"><em>높이</em> −</button>
+              <button type="button" data-roi-dim="h" data-roi-dir="1" aria-label="선택한 박스 높이 늘리기"><em>높이</em> ＋</button>
+            </div>
             <div class="roi-tools">
               <button class="btn secondary small" id="roiPreset" type="button">🥅 좌우 골대 자동 배치</button>
               <button class="btn secondary small" id="roiClear" type="button">초기화</button>
             </div>
-            <p class="hint" id="roiHint">첫 쿼터 영상 기준 · 박스 <b>0</b> / 2 · 소리가 작거나 없어도 네트 움직임으로 잡아요</p>
+            <p class="hint" id="roiHint">첫 쿼터 영상 기준 · 박스 <b>0</b> / 2</p>
           </div>
         </div>
         <button class="btn primary" id="scanBtn" type="button">🔊 하이라이트 자동 찾기</button>
@@ -913,8 +951,6 @@
     badgeZ: 2.2,      // 골대 움직임이 이만큼 크면 근거 배지를 🥅 골대+소리로
     // 소리가 살짝 모자라도(audioZ >= k*0.55) 움직임이 이만큼이면 추가 후보 — 감도에 연동
     boostZ: { high: 1.7, normal: 2.0, low: 2.6 },
-    // 소리가 조용해도 움직임이 이만큼이면 문전 움직임 후보 — 감도에 연동(민감일수록 낮다)
-    strongZ: { high: 2.2, normal: 2.7, low: 3.5 },
     softAudio: 0.55,  // 보조 후보의 소리 문턱 = k * 0.55
     sigmaFloor: 0.45, // 정지 화면에서 z가 폭주하지 않게 하는 밝기차 바닥값
     // 좌우 자동 배치처럼 큰 박스(화면 20%×68%)를 쓰면 멀리 있는 작은 골대의 네트 움직임이
@@ -925,6 +961,10 @@
     cellMix: 0.75     // energy = (1-cellMix)*박스 전체 평균(0.25) + cellMix*상위 셀 평균(0.75)
   };
   const MAX_ROI = 2;
+  // 폭/높이 버튼 한 번에 2.5%p — 중심을 기준으로 늘리고 줄인다 (화면 경계 안으로 clamp)
+  const ROI_STEP = 0.025;
+  const ROI_MIN = 0.04;
+  const ROI_MAX = 0.80;
   const ROI_KEY = "fhc_roi_v1";
   const LABELS = ["⚽ 골", "🧤 선방", "🎯 나이스", "🔥 하이라이트"];
   const ACCEPT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp)$/i;
@@ -941,7 +981,7 @@
     step: 1,          // 현재 보이는 단계 (1~4)
     scanned: false,   // 한 번이라도 자동 분석을 끝냈는지
     // 골대 영역: 정규화(0~1) 좌표라 해상도·비율이 다른 쿼터 영상에도 공통 적용된다
-    roi: { on: false, boxes: [] }
+    roi: { on: false, boxes: [], active: 0 }
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -954,6 +994,7 @@
     sensSeg: $("#sensSeg"), preVal: $("#preVal"), postVal: $("#postVal"),
     roiToggle: $("#roiToggle"), roiBody: $("#roiBody"), roiEmpty: $("#roiEmpty"),
     roiStage: $("#roiStage"), roiCanvas: $("#roiCanvas"), roiPreset: $("#roiPreset"),
+    roiPick: $("#roiPick"), roiNudge: $("#roiNudge"),
     roiClear: $("#roiClear"), roiHint: $("#roiHint"),
     scanBtn: $("#scanBtn"), scanProg: $("#scanProg"), scanLab: $("#scanLab"),
     scanPct: $("#scanPct"), scanBar: $("#scanBar"), scanHint: $("#scanHint"),
@@ -1130,9 +1171,78 @@
 
   function updateRoiHint() {
     const n = state.roi.boxes.length;
-    el.roiHint.innerHTML = "첫 쿼터 영상 기준 · 박스 <b>" + n + " / " + MAX_ROI +
-      "</b> · 박스를 끌면 옮기고, <b>×</b> 를 누르면 지워요 · 소리가 작거나 없어도 네트 움직임으로 잡아요";
+    const i = activeRoiIdx();
+    let html = "첫 쿼터 영상 기준 · 박스 <b>" + n + " / " + MAX_ROI +
+      "</b> · 박스를 끌면 옮기고, <b>×</b> 를 누르면 지워요";
+    if (i >= 0) {
+      const b = state.roi.boxes[i];
+      html += "<br /><b>" + (i + 1) + "번 박스</b> 선택 · 폭 <b>" + Math.round(b.w * 100) +
+        "%</b> · 높이 <b>" + Math.round(b.h * 100) + "%</b> · 아래 버튼으로 크기를 맞춰 보세요";
+    }
+    el.roiHint.innerHTML = html;
     el.roiClear.disabled = n === 0;
+    updateRoiPick();
+  }
+
+  // 지금 크기 조절 버튼이 향하는 박스 — 선택이 없거나 범위를 벗어나면 마지막 박스
+  function activeRoiIdx() {
+    const n = state.roi.boxes.length;
+    if (!n) return -1;
+    const i = Math.round(state.roi.active || 0);
+    return (i >= 0 && i < n) ? i : n - 1;
+  }
+
+  // 박스 선택 칩 · 크기 버튼 상태를 화면에 반영
+  function updateRoiPick() {
+    const n = state.roi.boxes.length;
+    const act = activeRoiIdx();
+    el.roiPick.hidden = n === 0;
+    el.roiNudge.hidden = n === 0;
+    Array.prototype.forEach.call(el.roiPick.querySelectorAll("[data-roi-box]"), (btn) => {
+      const i = Number(btn.dataset.roiBox);
+      const on = n > 0 && i === act;
+      btn.disabled = i >= n;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    Array.prototype.forEach.call(el.roiNudge.querySelectorAll("[data-roi-dim]"), (btn) => {
+      btn.disabled = act < 0;
+    });
+  }
+
+  function selectRoi(idx) {
+    const n = state.roi.boxes.length;
+    if (!n) return;
+    const i = clamp(Math.round(idx), 0, n - 1);
+    state.roi.active = i;
+    if (state.roi.boxes[i]) state.roi.boxes[i].touched = Date.now();
+    updateRoiHint();
+    drawRoiFrame();
+  }
+
+  // 선택한 박스의 폭(w) · 높이(h)를 중심 기준으로 한 단계 키우거나 줄인다.
+  // 화면 끝에 붙어 있는 박스는 그 끝을 고정하고 안쪽으로 자란다(오른쪽 골대가 왼쪽으로 넓어짐).
+  function resizeRoi(dim, dir) {
+    const i = activeRoiIdx();
+    const b = state.roi.boxes[i];
+    if (!b) return null;
+    const key = dim === "h" ? "h" : "w";
+    const size = clamp(Math.round((b[key] + dir * ROI_STEP) * 1000) / 1000, ROI_MIN, ROI_MAX);
+    const atStart = b[key === "w" ? "x" : "y"] <= 0.0005;
+    const atEnd = b[key === "w" ? "x" : "y"] + b[key] >= 0.9995;
+    const c = b[key === "w" ? "x" : "y"] + b[key] / 2;
+    b[key] = size;
+    let start;
+    if (atEnd) start = 1 - size;                     // 오른쪽·아래 끝 고정
+    else if (atStart) start = 0;                     // 왼쪽·위 끝 고정
+    else start = clamp(c - size / 2, 0, Math.max(0, 1 - size));   // 중심 고정
+    if (key === "w") b.x = start;
+    else b.y = start;
+    b.touched = Date.now();
+    saveRoi();
+    updateRoiHint();
+    drawRoiFrame();
+    return b;
   }
 
   function setupRoiCanvas(vw, vh) {
@@ -1153,18 +1263,33 @@
     if (roiUi.frame) cx.drawImage(roiUi.frame, 0, 0, W, H);
 
     const rr = Math.max(3, W * 0.008);
+    const act = activeRoiIdx();
     state.roi.boxes.forEach((b, i) => {
       const x = b.x * W, y = b.y * H, w = b.w * W, h = b.h * H;
+      const on = i === act;
       const color = i === 0 ? "#10B981" : "#0EA5E9";
       cx.fillStyle = i === 0 ? "rgba(16,185,129,0.22)" : "rgba(14,165,233,0.22)";
       cx.strokeStyle = color;
-      cx.lineWidth = Math.max(2, W * 0.004);
+      cx.lineWidth = on ? Math.max(3, W * 0.006) : Math.max(2, W * 0.004);
       cx.setLineDash([]);
       cx.beginPath();
       if (cx.roundRect) cx.roundRect(x, y, w, h, rr * 2);
       else cx.rect(x, y, w, h);
       cx.fill();
       cx.stroke();
+
+      // 선택된 박스는 흰 점선 테두리를 한 겹 더 그려 눈에 띄게
+      if (on) {
+        cx.save();
+        cx.setLineDash([Math.max(6, W * 0.014), Math.max(4, W * 0.01)]);
+        cx.lineWidth = Math.max(1.5, W * 0.003);
+        cx.strokeStyle = "rgba(255,255,255,0.92)";
+        cx.beginPath();
+        if (cx.roundRect) cx.roundRect(x + 2, y + 2, Math.max(1, w - 4), Math.max(1, h - 4), rr * 2);
+        else cx.rect(x + 2, y + 2, Math.max(1, w - 4), Math.max(1, h - 4));
+        cx.stroke();
+        cx.restore();
+      }
 
       // 번호 칩 (골대 1 / 골대 2)
       const chip = Math.max(15, W * 0.045);
@@ -1322,11 +1447,16 @@
     );
     if (bi >= 0) {
       const b = state.roi.boxes[bi];
+      // 박스를 탭하면 그 박스가 선택된다(크기 버튼 대상)
+      state.roi.active = bi;
+      updateRoiPick();
+      drawRoiFrame();
       roiUi.drag = { mode: "move", idx: bi, ox: p.nx - b.x, oy: p.ny - b.y };
       return;
     }
     // 빈 곳을 끌면 새 박스. 이미 2개면 먼저 만든 박스가 새로 그린 박스로 바뀐다
     const target = state.roi.boxes.length < MAX_ROI ? state.roi.boxes.length : oldestBoxIndex();
+    state.roi.active = target;
     roiUi.drag = { mode: "new", idx: target, start: p, cur: p };
     ev.preventDefault();
   });
@@ -1355,6 +1485,7 @@
     if (cancelled) { drawRoiFrame(); return; }
     if (d.mode === "del") {
       state.roi.boxes.splice(d.idx, 1);
+      state.roi.active = Math.max(0, Math.min(state.roi.active || 0, state.roi.boxes.length - 1));
       toast("골대 영역을 지웠어요");
     } else if (d.mode === "new" && d.cur) {
       const x = Math.min(d.start.nx, d.cur.nx);
@@ -1366,6 +1497,7 @@
         if (d.idx < state.roi.boxes.length) state.roi.boxes[d.idx] = box;
         else state.roi.boxes.push(box);
         if (state.roi.boxes.length > MAX_ROI) state.roi.boxes.length = MAX_ROI;
+        state.roi.active = Math.min(d.idx, state.roi.boxes.length - 1);
       }
     }
     saveRoi();
@@ -1394,6 +1526,7 @@
       { id: ++state.seq, x: 0.0, y: 0.22, w: 0.2, h: 0.68, touched: Date.now() },
       { id: ++state.seq, x: 0.8, y: 0.22, w: 0.2, h: 0.68, touched: Date.now() }
     ];
+    state.roi.active = 0;
     state.roi.on = true;
     el.roiToggle.checked = true;
     el.roiBody.hidden = false;
@@ -1401,15 +1534,33 @@
     updateRoiHint();
     refreshScanBtn();
     await ensureRoiFrame();
-    toast("좌우 골대 영역을 잡았어요 — 필요하면 끌어서 옮기세요");
+    drawRoiFrame();
+    toast("좌우 골대 영역을 잡았어요 — 필요하면 끌어서 옮기거나 폭·높이 버튼으로 크기를 맞추세요");
   });
 
   el.roiClear.addEventListener("click", () => {
     state.roi.boxes = [];
+    state.roi.active = 0;
     saveRoi();
     updateRoiHint();
     refreshScanBtn();
     drawRoiFrame();
+  });
+
+  // 선택한 박스 고르기 — 1번 박스 / 2번 박스
+  el.roiPick.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-roi-box]");
+    if (!btn || btn.disabled) return;
+    selectRoi(Number(btn.dataset.roiBox));
+  });
+
+  // 폭 −/＋ · 높이 −/＋ — 누를 때마다 중심을 기준으로 2.5%p씩
+  el.roiNudge.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-roi-dim]");
+    if (!btn || btn.disabled) return;
+    const dim = btn.dataset.roiDim === "h" ? "h" : "w";
+    const dir = Number(btn.dataset.roiDir) < 0 ? -1 : 1;
+    if (resizeRoi(dim, dir)) updateRoiPick();
   });
 
   /* =========================================================
@@ -2658,49 +2809,21 @@
     return best === -Infinity ? 0 : best;
   }
 
-  // 골대 움직임 z의 국소 최대 → 5초 내 병합
-  function motionPeaks(series, minZ) {
-    const z = series.z, t = series.times, n = z.length;
-    const raw = [];
-    for (let i = 0; i < n; i++) {
-      if (!(z[i] >= minZ)) continue;
-      const l = i > 0 ? z[i - 1] : -Infinity;
-      const r = i < n - 1 ? z[i + 1] : -Infinity;
-      if (z[i] >= l && z[i] >= r) raw.push({ time: t[i], z: z[i] });
-    }
-    const out = [];
-    raw.forEach((p) => {
-      const last = out[out.length - 1];
-      if (last && p.time - last.time <= MERGE_GAP) {
-        if (p.z > last.z) { last.time = p.time; last.z = p.z; }
-      } else out.push({ time: p.time, z: p.z });
-    });
-    return out;
-  }
-
-  // 감도(k)에 연동된 골대 움직임 문턱 — 민감일수록 소리가 작아도 네트 움직임을 잡는다
+  // 감도(k)에 연동된 골대 움직임 문턱 — 민감일수록 소리가 작아도 네트 움직임을 함께 본다
   function motionThresholds(k) {
-    if (k <= SENS.high.k) return { strongZ: MOTION.strongZ.high, boostZ: MOTION.boostZ.high };
-    if (k <= SENS.normal.k) return { strongZ: MOTION.strongZ.normal, boostZ: MOTION.boostZ.normal };
-    return { strongZ: MOTION.strongZ.low, boostZ: MOTION.boostZ.low };
+    if (k <= SENS.high.k) return { boostZ: MOTION.boostZ.high };
+    if (k <= SENS.normal.k) return { boostZ: MOTION.boostZ.normal };
+    return { boostZ: MOTION.boostZ.low };
   }
 
   // 소리 근거 + 골대 움직임 근거를 합쳐 후보 목록 만들기
-  // audio 가 null(iOS 에서 소리를 못 읽음)이어도 motion 만으로 후보를 만든다
+  // 골대 움직임은 소리와 함께일 때만 근거로 쓴다 — 움직임 단독(🥅 문전 움직임)은
+  // 쓸모없는 편집이 많아 2026-12-16 사용자 요청으로 완전히 뺐다.
   function buildCandidates(audio, motion, sensKey) {
     const out = [];
-    const k = audio ? audio.k : (SENS[sensKey] || SENS.normal).k;
-    if (!audio) {
-      // 소리는 못 읽었어도 골대 앞 움직임이 크면 후보로
-      if (!motion) return out;
-      motionPeaks(motion, motionThresholds(k).strongZ).forEach((m) => {
-        out.push({
-          time: m.time, norm: clamp(0.3 + m.z * 0.04, 0.2, 0.8), audioZ: null, motionZ: m.z,
-          basis: "motion", rank: 1
-        });
-      });
-      return mergeCandidates(out);
-    }
+    // 소리를 읽지 못했으면(오디오 디코딩 실패) 하이라이트를 잡지 않는다.
+    // 움직임만으로 끊어 주면 쓸모없는 장면이 섞이기 때문 — 화면에서 직접 추가한다.
+    if (!audio) return out;
     // 1) 소리 피크는 그대로 잡고, 골대 움직임이 컸는지로 근거 배지를 나눈다
     audioPeaks(audio, audio.k).forEach((p) => {
       const mz = motion ? motionZNear(motion, p.time) : null;
@@ -2711,7 +2834,7 @@
     });
     if (!motion) return mergeCandidates(out);
     const th = motionThresholds(audio.k);
-    // 2) 소리가 문턱에 살짝 못 미쳐도 골대 앞이 부산하면 추가
+    // 2) 소리가 문턱에 살짝 못 미쳐도 골대 앞이 부산하면 추가 (소리 + 골대 움직임)
     audioPeaks(audio, audio.k * MOTION.softAudio).forEach((p) => {
       if (p.z >= audio.k) return;
       const mz = motionZNear(motion, p.time);
@@ -2722,17 +2845,10 @@
         });
       }
     });
-    // 3) 소리는 조용한데 골대 앞 움직임이 아주 크면
-    motionPeaks(motion, th.strongZ).forEach((m) => {
-      out.push({
-        time: m.time, norm: clamp(0.3 + m.z * 0.04, 0.2, 0.8), audioZ: null, motionZ: m.z,
-        basis: "motion", rank: 1
-      });
-    });
     return mergeCandidates(out);
   }
 
-  // 5초 안의 후보는 하나로: 소리 피크 > 약한 소리+움직임 > 움직임 단독
+  // 5초 안의 후보는 하나로: 소리 피크 > 약한 소리+움직임
   function mergeCandidates(out) {
     out.sort((a, b) => a.time - b.time);
     const kept = [];
@@ -2816,14 +2932,13 @@
           if (!audio) throw mp4Err("decode-failed");
           if (!f.duration && decoded.audio.duration) f.duration = decoded.audio.duration;
         } catch (err) {
-          // ★ 소리를 못 읽어도 골대 움직임 분석은 그대로 진행한다
-          //   (예전엔 여기서 continue 해서 후보가 0개가 됨 — iOS Safari)
+          // 소리를 못 읽은 쿼터는 후보를 만들지 않는다 — 움직임 분석도 건너뛰어 시간을 아끼고,
+          // 3단계에서 직접 구간 추가로 담도록 안내한다
           audio = null;
           const code = errCode(err);
           failures.push(f.name + " (" + failReason(code) + " · " + code + ")");
           state.lastAudioFails.push({ name: f.name, code: code, detail: (err && err.detail) || "" });
-          setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 " +
-            (roiOn ? "소리 없이 골대 움직임 분석 중…" : "분석 중…"));
+          setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 소리를 읽지 못함");
           await nextFrame();
         } finally {
           // AudioBuffer·디코딩 컨텍스트를 바로 비운다 (다음 쿼터 전에 메모리 반환)
@@ -2831,7 +2946,8 @@
           decoded = null;
         }
 
-        if (roiOn) {
+        // 골대 움직임은 소리와 함께 볼 때만 쓰이므로, 소리를 못 읽은 쿼터는 프레임을 훑지 않는다
+        if (roiOn && audio) {
           try {
             motion = await analyzeMotion(f, state.roi.boxes, (frac) => {
               setScanProgress((i + frac) / N,
@@ -2881,24 +2997,23 @@
     renderClips();
 
     const countBasis = (b) => autoClips.filter((c) => c.basis === b).length;
-    const motionCount = countBasis("motion");
     if (failures.length && !autoClips.length) {
-      el.scanHint.innerHTML = "이 영상은 소리를 읽지 못했어요: <b>" + failures.join(", ") +
-        "</b><br />3번에서 <b>＋ 직접 구간 추가</b>로 보면서 직접 골라 주세요.";
-      toast("일부 영상은 자동 분석이 안 됐어요 — 직접 추가해 주세요", true);
+      el.scanHint.innerHTML = "이 영상은 <b>소리를 읽지 못해 하이라이트를 잡지 못했어요</b>: <b>" +
+        failures.join(", ") + "</b><br />3번에서 <b>＋ 직접 구간 추가</b>로 보면서 직접 골라 주세요.";
+      toast("소리를 읽지 못해 하이라이트를 잡지 못했어요 — 직접 추가해 주세요", true);
     } else if (failures.length) {
-      // 소리는 못 읽었지만 골대 움직임으로 후보를 찾은 경우
-      el.scanHint.innerHTML = "소리는 못 읽었지만 🥅 골대 움직임으로 <b>" + autoClips.length +
-        "개</b>를 찾았어요<small> (" + failures.join(", ") + ")</small><br /> 소리 없이 골대 앞 움직임만 보고 골라 둔 후보예요 — 3번에서 보면서 확인하세요.";
-      toast("소리는 못 읽었지만 골대 움직임으로 " + autoClips.length + "개를 찾았어요");
+      // 일부 영상만 소리를 못 읽은 경우 — 그 영상은 후보를 못 내고 나머지로 찾는다
+      el.scanHint.innerHTML = "<b>소리를 읽지 못한 영상</b>은 하이라이트를 잡지 못했어요: <b>" +
+        failures.join(", ") + "</b><br />나머지 영상에서 <b>" + autoClips.length +
+        "개</b>를 잡았어요 — 그 영상은 3번에서 <b>＋ 직접 구간 추가</b>로 담아 주세요.";
+      toast("일부 영상은 소리를 읽지 못해서 " + autoClips.length + "개만 찾았어요");
     } else if (!autoClips.length) {
       el.scanHint.innerHTML = "환호 소리가 뚜렷하지 않았어요. 감도를 <b>민감</b>으로 바꾸거나 직접 추가해 보세요.";
       toast("피크를 찾지 못했어요. 감도를 올려 보세요", true);
     } else {
       let note = "소리 피크 <b>" + countBasis("audio") + "</b>개";
       if (roiOn) {
-        note += " · 🥅 골대+소리 <b>" + countBasis("both") + "</b>개 · 🥅 문전 움직임 <b>" +
-          motionCount + "</b>개";
+        note += " · 🥅 골대+소리 <b>" + countBasis("both") + "</b>개";
       }
       note += "를 잡았어요. 근거 배지로 왜 뽑혔는지 확인하세요.";
       if (roiOn && motionFails.length) {
@@ -2920,17 +3035,17 @@
     const cnt = (b) => autoClips.filter((c) => c.basis === b).length;
     let html = "";
     if (failures.length && !autoClips.length) {
-      html = "⚠ 소리를 읽지 못한 영상 <b>" + failures.join(", ") +
-        "</b> — 직접 구간 추가로 보면서 담아 주세요.";
+      html = "⚠ <b>소리를 읽지 못해 하이라이트를 잡지 못했어요</b> — " + failures.join(", ") +
+        " · 직접 구간 추가로 보면서 담아 주세요.";
     } else if (failures.length) {
-      html = "소리는 못 읽었지만 🥅 골대 움직임으로 <b>" + autoClips.length +
-        "개</b>를 찾았어요 · 🥅 문전 움직임 <b>" + cnt("motion") + "</b><br />소리를 읽지 못한 영상: " + failures.join(", ");
+      html = "⚠ <b>소리를 읽지 못한 영상</b>은 하이라이트를 잡지 못했어요: " + failures.join(", ") +
+        " · 나머지에서 <b>" + autoClips.length + "개</b>를 찾았어요";
     } else if (!autoClips.length) {
       html = "환호 소리가 뚜렷하지 않았어요 · <b>2. 분석</b>에서 감도를 <b>민감</b>으로 바꾸거나 직접 추가해 보세요.";
     } else {
       html = "방금 분석에서 <b>" + autoClips.length + "개</b>를 잡았어요 · 🔊 환호 <b>" + cnt("audio") + "</b>";
       if (roiOn) {
-        html += " · 🥅 골대+소리 <b>" + cnt("both") + "</b> · 🥅 문전 움직임 <b>" + cnt("motion") + "</b>";
+        html += " · 🥅 골대+소리 <b>" + cnt("both") + "</b>";
       }
       if (roiOn && motionFails.length) html += "<br />골대 움직임을 읽지 못한 영상: " + motionFails.join(", ");
     }
@@ -2963,10 +3078,10 @@
   /* =========================================================
    * 3) 후보 목록
    * =======================================================*/
-  const BASIS_TXT = { audio: "🔊 환호", both: "🥅 골대+소리", motion: "🥅 문전 움직임" };
+  const BASIS_TXT = { audio: "🔊 환호", both: "🥅 골대+소리" };
   function basisChip(c) {
     if (!c.basis || !BASIS_TXT[c.basis]) return "";
-    const cls = c.basis === "both" ? "b-both" : c.basis === "motion" ? "b-motion" : "b-audio";
+    const cls = c.basis === "both" ? "b-both" : "b-audio";
     const zs = "소리 z " + (c.audioZ != null ? c.audioZ.toFixed(1) : "–") +
       " · 골대 z " + (c.motionZ != null ? c.motionZ.toFixed(1) : "–");
     return '<span class="basis ' + cls + '" title="근거: ' + zs + '">' + BASIS_TXT[c.basis] + "</span>";
@@ -3427,11 +3542,13 @@
     audioPeaks: audioPeaks,
     analyzeMotion: analyzeMotion,
     motionZNear: motionZNear,
-    motionPeaks: motionPeaks,
     motionThresholds: motionThresholds,
     MOTION: MOTION,
     buildCandidates: buildCandidates,
     drawRoi: drawRoiFrame,
+    resizeRoi: resizeRoi,
+    selectRoi: selectRoi,
+    ROI_STEP: ROI_STEP, ROI_MIN: ROI_MIN, ROI_MAX: ROI_MAX,
     setStep: setStep,
     step: () => state.step,
     openInline: openInline,
@@ -3447,6 +3564,7 @@
       state.roi.boxes = (boxes || []).slice(0, MAX_ROI).map((b) => ({
         id: ++state.seq, x: b.x, y: b.y, w: b.w, h: b.h, touched: Date.now()
       }));
+      state.roi.active = 0;
       state.roi.on = true;
       el.roiToggle.checked = true;
       el.roiBody.hidden = false;

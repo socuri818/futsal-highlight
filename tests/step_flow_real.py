@@ -5,7 +5,9 @@
 
 확인하는 것
 - Step 1 업로드 → `다음: 분석 설정` → Step 2 이동
-- 골대 토글 + 좌우 자동 배치 → 스캔 → **자동 Step 3** 이동, 후보 개수(실제 영상 9개 기대)
+- 골대 토글 + 좌우 자동 배치 → 스캔 → **자동 Step 3** 이동
+- 후보 근거가 `🥅 골대+소리`/`🔊 환호` 뿐인지(`🥅 문전 움직임` 0개, 2026-12-16부터 제외)
+- 박스 선택 칩 + `폭/높이 −＋` 버튼이 실제 좌표를 바꾸는지
 - 카드 `▶ 재생` 인라인 재생이 카드 안에서 그 구간으로 시작하는지
 - `✂️ 편집` 시트(플레이어·라벨·±2초)와 `＋ 직접 구간 추가` 시트
 - 탭으로 1↔2↔3↔4 자유 이동, 콘솔 에러 0건
@@ -87,6 +89,12 @@ async def main():
             audioZ:c.audioZ==null?null:+c.audioZ.toFixed(2),
             motionZ:c.motionZ==null?null:+c.motionZ.toFixed(2)}))))""")
         out['hint'] = (await pg.inner_text('#candNote')).strip()
+        out['basis_counts'] = {bb: sum(1 for c in out['clips'] if c['basis'] == bb)
+                               for bb in ('audio', 'both', 'motion')}
+        out['no_motion_basis'] = (out['basis_counts']['motion'] == 0
+                                  and all('문전' not in t for t in await pg.eval_on_selector_all(
+                                      '.clip .basis', 'els=>els.map(e=>e.textContent)'))
+                                  and '문전' not in out['hint'])
         out['tab3'] = (await pg.inner_text('[data-tab-badge="3"]')).strip()
         out['card_slim'] = await pg.evaluate("""(()=>{const c=document.querySelector('.clip');
             return {play:!!c.querySelector('[data-act="play"]'), edit:!!c.querySelector('[data-act="edit"]'),

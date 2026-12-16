@@ -5,7 +5,8 @@ d = json.load(open(path))
 ok_all = True
 keys = ['upload_ok', 'step1_next_enabled', 'step1_to_step2_ok',
         'roi_on', 'roi_drag_ok', 'roi_delete_ok', 'roi_preset_ok',
-        'scan_ok', 'auto_step_ok', 'q1_peak_ok', 'q2_peak_ok',
+        'roi_resize_ok', 'roi_restore_ok',
+        'scan_ok', 'auto_step_ok', 'q1_peak_ok', 'q2_peak_ok', 'no_motion_basis',
         'off_scan_ok', 'off_peaks_match', 'off_all_audio_basis', 'off_motion_z_none', 'roi_back_on_ok',
         'card_slim_ok', 'inline_play_ok', 'inline_card_ok', 'inline_in_range',
         'inline_closed', 'inline_stops_at_end',
@@ -29,10 +30,12 @@ for name in ('desktop', 'mobile'):
           f" · 여유 {m['default_pre_post']} → {m['pre_post']}")
     print(f"  골대 영역: 캔버스 {m.get('roi_canvas_size')} · 드래그 {m.get('roi_drag2')}"
           f" · 삭제 후 {m.get('roi_after_delete')} · 자동배치 {m.get('roi_preset')}")
+    print(f"  박스 크기 버튼: 칩 {m.get('roi_pick')} · 선택 {m.get('roi_active_after_chip')}"
+          f" · {m.get('roi_resize')} · 되돌림 {m.get('roi_restore_ok')}")
     print(f"  버튼 라벨: OFF '{m.get('roi_off_label')}' → ON '{m.get('roi_on_label')}'")
     print(f"  스캔 → 자동 이동: 단계 {m.get('auto_step_after_scan')} (탭2 '{m.get('tab2_badge')}' 탭3 '{m.get('tab3_badge')}')")
     print(f"  3단계 요약: {m.get('cand_note')}")
-    print(f"  근거 배지: {m.get('basis_counts')} · DOM {m.get('clip_badges_dom')}")
+    print(f"  근거 배지: {m.get('basis_counts')} · DOM {m.get('clip_badges_dom')} · 문전움직임 없음={m.get('no_motion_basis')}")
     print(f"  토글 OFF 재분석: 피크 {m.get('off_peaks')} 일치={m.get('off_peaks_match')}"
           f" · 전부 audio={m.get('off_all_audio_basis')} · motionZ 없음={m.get('off_motion_z_none')}"
           f" · 다시 ON {m.get('roi_back_on_clips')}개")

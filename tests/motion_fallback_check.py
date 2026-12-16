@@ -1,23 +1,29 @@
-"""소리를 못 읽어도(오디오 디코딩 실패) 골대 움직임만으로 후보를 찾는지 점검한다.
+"""`🥅 문전 움직임`(basis="motion") 단독 후보가 완전히 빠졌는지 점검한다.
 
-아이폰 Safari 에서 `decodeAudioData` 가 실패하면 예전 코드는 `continue` 로 빠져나가
-골대 움직임 분석조차 하지 않아 후보가 0개가 됐다(2026-12-16 신고).
-이 테스트는 `__fhc.hooks.decodeAudio` 를 실패하도록 바꿔 그 상황을 재현하고,
-- 후보가 0개가 아니고 모두 basis="motion" 인지
-- 안내 문구에 "골대 움직임으로 N개" 가 나오는지
-- 소리 정상 모드와 후보가 겹치는지(장면을 놓치지 않는지)
-를 확인한다.
+2026-12-16 사용자 요청: "문전움직임은 쓸모가 없을것 같아 이렇게 편집되는건 제외해주고
+골대 박스 지정한 부분만 반응 감지 + 감지 안될땐 소리로 하이라이트 잡게 해줘".
+
+확인하는 것
+- 정상 분석(민감 + 좌우 골대 자동 배치)에서 basis="motion" 후보가 **0개**
+  → 남는 근거는 `🥅 골대+소리`(both) 와 `🔊 환호`(audio) 뿐
+- 3단계 요약(`#candNote`)·분석 안내(`#scanHint`)에 `문전 움직임` 문구가 없는지
+- 소리를 못 읽는 상황(오디오 디코딩 실패)에서는 후보를 0개로 두고
+  "소리를 읽지 못해 하이라이트를 잡지 못했어요"라고만 안내하는지
+  (예전처럼 움직임만으로 억지 후보를 만들지 않는다)
+- 콘솔 에러 0건
 
 사용:
     FHC_REAL=/workspace/tmp-fh/real120.mp4 python3 tests/motion_fallback_check.py
-    (FHC_REAL 을 주지 않으면 합성 영상 tests/make_test_videos.py 결과를 쓴다)
+    (FHC_REAL 을 주지 않으면 /workspace/attachments/2026-12-16 의 실제 영상을 쓴다)
 """
 import asyncio, http.server, socketserver, threading, os, functools, json
 
 from playwright.async_api import async_playwright
 
 ROOT = os.environ.get('FHC_ROOT', '/workspace')
-REAL = os.environ.get('FHC_REAL', '')
+DEFAULT_REAL = ('/workspace/attachments/2026-12-16/'
+                '풋살_하이라이트_20261216_0900-08160f085aae4a57a95b69044e553254.mp4')
+REAL = os.environ.get('FHC_REAL') or (DEFAULT_REAL if os.path.exists(DEFAULT_REAL) else '/workspace/tmp-fh/real120.mp4')
 PORT = int(os.environ.get('FHC_PORT', '8877'))
 SHOT = os.environ.get('FHC_SHOT', '/workspace/tmp-fh/motion-fallback.png')
 
@@ -54,7 +60,9 @@ async def scan(pg, sens):
     return {'ok': ok, 'sec': round(asyncio.get_event_loop().time() - t0, 1),
             'count': await pg.evaluate("__fhc.state.clips.length"),
             'clips': await clips(pg),
-            'note': (await pg.inner_text('#candNote')).strip(),
+            'badges': await pg.eval_on_selector_all('.clip .basis', "els=>els.map(e=>e.textContent)"),
+            'note': (await pg.inner_text('#candNote')).strip() if await pg.evaluate(
+                "!document.getElementById('candNote').hidden") else '',
             'hint': (await pg.inner_text('#scanHint')).strip(),
             'audioStats': await pg.evaluate("__fhc.audioStats()")}
 
@@ -72,15 +80,9 @@ async def main():
         errors = []
         pg.on("console", lambda m: errors.append([m.type, m.text]) if m.type == "error" else None)
         pg.on("pageerror", lambda e: errors.append(["pageerror", str(e)]))
-        src = REAL
-        if not src:
-            alt = os.path.join('/workspace/tmp-fh/case/test_q1.mp4')
-            src = alt if os.path.exists(alt) else os.path.join(ROOT, 'futsal-highlight/preview-mobile.png')
-        url = src if src.startswith('http') else ('http://127.0.0.1:%d/%s' % (PORT, src.lstrip('/')))
         await pg.goto(f"http://127.0.0.1:{PORT}/futsal-highlight/index.html")
         await pg.wait_for_timeout(400)
-        local = src if os.path.isabs(src) else os.path.join('/workspace', src)
-        await pg.set_input_files('#fileInput', local)
+        await pg.set_input_files('#fileInput', REAL)
         out['upload_ok'] = await wait_for(
             pg, "window.__fhc && __fhc.state.files.length===1 && __fhc.state.files[0].duration>0", timeout=120000)
         out['duration'] = await pg.evaluate("__fhc.state.files[0].duration")
@@ -94,10 +96,10 @@ async def main():
         out['roi_boxes'] = await pg.evaluate(
             "JSON.parse(JSON.stringify(__fhc.state.roi.boxes.map(b=>[+b.x.toFixed(2),+b.y.toFixed(2),+b.w.toFixed(2),+b.h.toFixed(2)])))")
 
-        # 1) 정상 모드 (비교 기준)
+        # 1) 정상 모드 — motion 단독 후보가 사라졌는지
         out['normal'] = await scan(pg, 'high')
 
-        # 2) 오디오 디코딩만 강제로 실패시킨 모드 — 예전에는 여기서 후보 0개가 됐다
+        # 2) 오디오 디코딩만 강제로 실패 — 후보를 만들지 않고 안내만
         out['mock_set'] = await pg.evaluate("""(()=>{
             if (!window.__fhc.hooks) return 'no-hooks';
             __fhc.hooks.decodeAudio = async () => { const e = new Error('mock'); e.code = 'decode-failed'; throw e; };
@@ -105,21 +107,26 @@ async def main():
         })()""")
         out['noaudio'] = await scan(pg, 'high')
 
-        n = out['noaudio']
+        n = out['normal']
+        z = out['noaudio']
         out['check'] = {
-            'not_empty': n['count'] > 0,
-            'all_motion_basis': all(c['basis'] == 'motion' for c in n['clips']),
-            'note_mentions_motion': '골대 움직임' in n['note'],
-            'hint_mentions_motion': '골대 움직임' in n['hint'],
-            'failure_code_kept': 'decode-failed' in (n['note'] + n['hint']),
-            'motion_peaks': [c['peak'] for c in n['clips']],
+            'normal_has_candidates': n['count'] > 0,
+            'normal_no_motion_basis': all(c['basis'] != 'motion' for c in n['clips']),
+            'normal_basis_only_audio_both': all(c['basis'] in ('audio', 'both') for c in n['clips']),
+            'normal_has_both': any(c['basis'] == 'both' for c in n['clips']),
+            'normal_has_audio': any(c['basis'] == 'audio' for c in n['clips']),
+            'no_motion_badge_in_dom': all('문전' not in t for t in n['badges']),
+            'note_no_motion_text': '문전' not in n['note'],
+            'hint_no_motion_text': '문전' not in n['hint'],
+            'basis_counts': {bb: sum(1 for c in n['clips'] if c['basis'] == bb)
+                             for bb in ('audio', 'both', 'motion')},
+            'noaudio_zero_clips': z['count'] == 0,
+            'noaudio_hint_explains': '소리를 읽지 못해 하이라이트를 잡지 못했어요' in z['hint'],
+            'noaudio_note_explains': '소리를 읽지 못해 하이라이트를 잡지 못했어요' in z['note'],
+            'failure_code_kept': 'decode-failed' in (z['note'] + z['hint']),
+            'noaudio_no_motion_text': '문전' not in (z['note'] + z['hint']),
+            'peaks': [c['peak'] for c in n['clips']],
         }
-        # 정상 모드에서 찾은 장면을 소리 없이도 5초 안에서 건드리는지
-        hit = 0
-        for c in out['normal']['clips']:
-            if any(abs(c['peak'] - m['peak']) <= 5.0 for m in n['clips']):
-                hit += 1
-        out['check']['scenes_overlap'] = {'hit': hit, 'of': len(out['normal']['clips'])}
 
         out['errors'] = errors
         out['shot'] = SHOT
@@ -130,11 +137,12 @@ async def main():
         await ctx.close()
         await b.close()
     srv.shutdown()
-    c = out.get('check', {})
-    ok = (out.get('mock_set') == 'ok' and out['noaudio']['ok'] and c.get('not_empty')
-          and c.get('all_motion_basis') and c.get('note_mentions_motion')
-          and c.get('failure_code_kept') and not out['errors'])
+    c = out['check']
+    ok = (out.get('mock_set') == 'ok' and out['normal']['ok'] and out['noaudio']['ok']
+          and all(v is True for k, v in c.items() if isinstance(v, bool))
+          and not out['errors'])
     out['RESULT'] = 'ALL PASS' if ok else 'FAIL'
+    out['failed'] = [k for k, v in c.items() if v is not True and isinstance(v, bool)]
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
