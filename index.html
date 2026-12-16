@@ -917,9 +917,12 @@
     strongZ: { high: 2.2, normal: 2.7, low: 3.5 },
     softAudio: 0.55,  // 보조 후보의 소리 문턱 = k * 0.55
     sigmaFloor: 0.45, // 정지 화면에서 z가 폭주하지 않게 하는 밝기차 바닥값
-    grid: 3,          // ROI 박스를 가로·세로 이만큼의 셀로 나눠 골네트 한쪽만 출렁여도 잡는다
+    // 좌우 자동 배치처럼 큰 박스(화면 20%×68%)를 쓰면 멀리 있는 작은 골대의 네트 움직임이
+    // 주변 빈 공간·선수 움직임에 묻힌다. 3×3 → 5×5 로 잘게 나누고(박스가 작으면 자동으로 줄어든다)
+    // 상위 3개 셀의 비중을 높여 작은 골대도 살아나게 한다
+    grid: 5,          // ROI 박스를 가로·세로 이만큼의 셀로 나눠 골네트 한쪽만 출렁여도 잡는다
     cellTop: 3,       // 상위 이만큼의 셀 평균을 에너지에 섞는다
-    cellMix: 0.6      // energy = (1-cellMix)*박스 전체 평균 + cellMix*상위 셀 평균
+    cellMix: 0.75     // energy = (1-cellMix)*박스 전체 평균(0.25) + cellMix*상위 셀 평균(0.75)
   };
   const MAX_ROI = 2;
   const ROI_KEY = "fhc_roi_v1";
@@ -1914,6 +1917,8 @@
   const AUDIO_EXTRACT_MAX = 300 * 1024 * 1024;    // 추출할 오디오 샘플 합계 상한
   const MOOV_MAX = 96 * 1024 * 1024;
   const audioStats = [];
+  // 스캔에서 쓰는 훅 — 테스트가 오디오 디코딩을 강제로 실패시킬 수 있게 뚫어 둔다
+  const hooks = { decodeAudio: decodeAudioFile };
 
   function mp4Err(code) {
     const e = new Error(code);
@@ -2171,7 +2176,10 @@
       if (node.type === "stco" || node.type === "co64") return mp4Box("stco", mp4Stco(offsets));
       if (node.children && (node.type === "trak" || node.type === "mdia" ||
                             node.type === "minf" || node.type === "stbl")) {
-        return mp4Box(node.type, mp4Join(node.children.map((c) => serializeNode(c, offsets))));
+        // trak 직계의 edts(편집 목록)는 뺀다 — Apple CoreAudio 가 오디오 단독 MP4 에서
+        // 빈 편집(empty edit)을 만나면 디코딩을 거부하는 경우가 있다
+        const kids = node.children.filter((c) => !(node.type === "trak" && c.type === "edts"));
+        return mp4Box(node.type, mp4Join(kids.map((c) => serializeNode(c, offsets))));
       }
       return mb.subarray(node.start, node.end);
     }
@@ -2227,12 +2235,45 @@
     } catch (e) {}
   }
 
-  function newDecodeCtx() {
-    // 8kHz 모노 오프라인 컨텍스트 → 13분 영상도 디코딩 버퍼가 50MB 안쪽
+  // 오류의 원인 코드 — 우리 코드(mp4Err)는 e.code, 브라우저는 e.name(EncodingError 등)
+  function errCode(e) {
+    if (!e) return "error";
+    if (typeof e.code === "string" && e.code) return e.code;
+    if (e.name) return e.name;
+    return "error";
+  }
+
+  // 8kHz 오프라인 컨텍스트 → 13분 영상도 디코딩 버퍼가 50MB 안쪽.
+  // iOS Safari(WebKit)는 표본율을 까다롭게 보므로 8kHz 가 거부되면 44.1kHz 로 한 번 더.
+  function newOfflineCtx() {
     const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    if (OAC) { try { return new OAC(1, 1, 8000); } catch (e) {} }
+    if (!OAC) return null;
+    const rates = [8000, 44100];
+    for (let i = 0; i < rates.length; i++) {
+      try { return new OAC(1, 1, rates[i]); } catch (e) {}
+    }
+    return null;
+  }
+
+  function newAudioCtx() {
     const AC = window.AudioContext || window.webkitAudioContext;
-    return new AC();
+    if (!AC) return null;
+    try { return new AC(); } catch (e) { return null; }
+  }
+
+  // 클릭 이벤트 안에서(동기로) 열어 두는 AudioContext.
+  // iOS Safari 는 제스처 밖에서 만든 컨텍스트의 decodeAudioData 를 중단시키는 경우가 있어
+  // 추출·대기 뒤에 새로 만들지 않고 스캔 시작 시점의 컨텍스트를 그대로 쓴다.
+  function openScanCtx() {
+    const ctx = newAudioCtx();
+    if (!ctx) return null;
+    try {
+      if (typeof ctx.resume === "function") {
+        const p = ctx.resume();
+        if (p && p.catch) p.catch(() => {});
+      }
+    } catch (e) {}
+    return ctx;
   }
 
   async function decodeWith(ctx, src) {
@@ -2240,11 +2281,28 @@
     return await ctx.decodeAudioData(buf);
   }
 
+  // 컨텍스트 하나로 디코딩 시도 — 실패 사유를 남기고 null 을 돌려준다
+  async function tryDecode(ctx, src, tag, fails) {
+    if (!ctx) { fails.push(tag + ":no-context"); return null; }
+    try {
+      // iOS 는 제스처 밖에서 만든 컨텍스트가 suspended/interrupted 로 남는다
+      if (ctx.state && ctx.state !== "running" && typeof ctx.resume === "function") {
+        try { await ctx.resume(); } catch (e) {}
+      }
+      return await decodeWith(ctx, src);
+    } catch (e) {
+      fails.push(tag + ":" + errCode(e));
+      return null;
+    }
+  }
+
   // 파일 → {audio, release(), stats}. release() 로 AudioBuffer·컨텍스트를 즉시 비운다
-  async function decodeAudioFile(file, onStage) {
+  // useCtx: 클릭 직후(사용자 제스처 안에서) 미리 열어 둔 AudioContext — iOS Safari 대응
+  async function decodeAudioFile(file, onStage, useCtx) {
     const now = () => (window.performance && performance.now ? performance.now() : Date.now());
     const t0 = now();
     const stats = { name: file.name, input: file.size, method: "extract", extracted: 0 };
+    const fails = [];
     let extracted = null;
     if (onStage) onStage("extract");
     try {
@@ -2258,32 +2316,55 @@
     } catch (err) {
       // MP4/MOV 가 아니거나 구조를 읽지 못한 파일 → 350MB 이하만 예전 방식 허용
       stats.method = "fallback";
-      stats.reason = (err && err.code) || "error";
-      if (file.size > AUDIO_FALLBACK_MAX) throw mp4Err("too-large");   // arrayBuffer() 금지
+      stats.reason = errCode(err);
+      fails.push("extract:" + stats.reason);
+      if (file.size > AUDIO_FALLBACK_MAX) {                      // arrayBuffer() 금지
+        const e = mp4Err("too-large");
+        e.detail = fails.join(",");
+        throw e;
+      }
     }
     const src = extracted ? extracted.blob : file;
     if (onStage) onStage("decode");
-    let ctx = null, audio = null;
-    try {
-      ctx = newDecodeCtx();
-      audio = await decodeWith(ctx, src);
-    } catch (e1) {
-      // 오프라인 8kHz 디코딩 실패 → 작은 파일만 일반 컨텍스트로 한 번 더
-      releaseCtx(ctx);
-      ctx = null;
-      if (src.size > 200 * 1024 * 1024) throw mp4Err("decode-failed");
-      try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        ctx = new AC();
-        audio = await decodeWith(ctx, src);
-      } catch (e2) {
-        releaseCtx(ctx);
-        throw mp4Err("decode-failed");
-      }
+
+    // 1) 오프라인 컨텍스트 — 사용자 제스처 없이도 되고 메모리가 작다
+    let audio = null, ctx = null, borrowed = false;
+    const off = newOfflineCtx();
+    audio = await tryDecode(off, src, "offline", fails);
+    if (!audio) releaseCtx(off);
+
+    // 2) 클릭 직후 열어 둔 AudioContext 재사용(iOS 제스처 컨텍스트 유지) 또는 새로
+    if (!audio) {
+      const shared = useCtx && useCtx.state !== "closed" ? useCtx : null;
+      ctx = shared || newAudioCtx();
+      borrowed = !!shared;
+      audio = await tryDecode(ctx, src, "audio", fails);
+      if (!audio) { if (!borrowed) releaseCtx(ctx); ctx = null; }
+    }
+
+    // 3) 추출본이 거부됐다면 원본 파일 통째로 — Safari 의 AVFoundation 이 가장 잘 아는 형식
+    if (!audio && src !== file && file.size <= AUDIO_FALLBACK_MAX) {
+      const shared = useCtx && useCtx.state !== "closed" ? useCtx : null;
+      const whole = shared || newAudioCtx();
+      audio = await tryDecode(whole, file, "whole", fails);
+      if (audio) { stats.method = "whole"; ctx = whole; borrowed = !!shared; }
+      else if (whole !== shared) releaseCtx(whole);
+    }
+
+    if (!audio) {
+      if (ctx && !borrowed) releaseCtx(ctx);
+      const e = mp4Err("decode-failed");
+      e.detail = fails.join(",");
+      stats.decodeMs = Math.round(now() - t0);
+      stats.fails = fails.join(",");
+      audioStats.push(stats);
+      if (audioStats.length > 20) audioStats.shift();
+      throw e;
     }
     stats.decodeMs = Math.round(now() - t0);
     stats.duration = audio && audio.duration ? +audio.duration.toFixed(2) : 0;
     stats.rate = audio ? audio.sampleRate : 0;
+    if (fails.length) stats.fails = fails.join(",");
     audioStats.push(stats);
     if (audioStats.length > 20) audioStats.shift();
     return {
@@ -2291,7 +2372,7 @@
       stats: stats,
       release: function () {
         this.audio = null;
-        releaseCtx(ctx);
+        if (!borrowed) releaseCtx(ctx);
         ctx = null;
       }
     };
@@ -2462,10 +2543,11 @@
     if (!regions.length) return null;
 
     // 박스 안을 셀로 나눠 골네트 한쪽만 출렁여도 에너지가 살아나게 한다
-    const gridN = Math.max(1, MOTION.grid || 3);
+    // (큰 박스는 5×5, 셀이 4px 보다 작아지면 열·행 수를 자동으로 줄인다)
+    const gridN = Math.max(1, MOTION.grid || 5);
     regions.forEach((r) => {
-      const cols = Math.max(1, Math.min(gridN, Math.floor(r.w / 3)));
-      const rows = Math.max(1, Math.min(gridN, Math.floor(r.h / 3)));
+      const cols = Math.max(1, Math.min(gridN, Math.floor(r.w / 4)));
+      const rows = Math.max(1, Math.min(gridN, Math.floor(r.h / 4)));
       r.cells = [];
       for (let gy = 0; gy < rows; gy++) {
         for (let gx = 0; gx < cols; gx++) {
@@ -2502,7 +2584,7 @@
         energy[i] = NaN;
       } else {
         cx.drawImage(v, 0, 0, cw, ch);
-        // 박스 전체 평균과 상위 셀 평균을 섞은 에너지: 0.4*fullMean + 0.6*topCellsMean
+        // 박스 전체 평균과 상위 셀 평균을 섞은 에너지: 0.25*fullMean + 0.75*topCellsMean
         let eTotal = 0, eCnt = 0;
         for (let k = 0; k < regions.length; k++) {
           const r = regions[k];
@@ -2604,9 +2686,21 @@
   }
 
   // 소리 근거 + 골대 움직임 근거를 합쳐 후보 목록 만들기
-  function buildCandidates(audio, motion) {
+  // audio 가 null(iOS 에서 소리를 못 읽음)이어도 motion 만으로 후보를 만든다
+  function buildCandidates(audio, motion, sensKey) {
     const out = [];
-    if (!audio) return out;
+    const k = audio ? audio.k : (SENS[sensKey] || SENS.normal).k;
+    if (!audio) {
+      // 소리는 못 읽었어도 골대 앞 움직임이 크면 후보로
+      if (!motion) return out;
+      motionPeaks(motion, motionThresholds(k).strongZ).forEach((m) => {
+        out.push({
+          time: m.time, norm: clamp(0.3 + m.z * 0.04, 0.2, 0.8), audioZ: null, motionZ: m.z,
+          basis: "motion", rank: 1
+        });
+      });
+      return mergeCandidates(out);
+    }
     // 1) 소리 피크는 그대로 잡고, 골대 움직임이 컸는지로 근거 배지를 나눈다
     audioPeaks(audio, audio.k).forEach((p) => {
       const mz = motion ? motionZNear(motion, p.time) : null;
@@ -2615,7 +2709,7 @@
         basis: (mz != null && mz >= MOTION.badgeZ) ? "both" : "audio", rank: 3
       });
     });
-    if (!motion) return out;
+    if (!motion) return mergeCandidates(out);
     const th = motionThresholds(audio.k);
     // 2) 소리가 문턱에 살짝 못 미쳐도 골대 앞이 부산하면 추가
     audioPeaks(audio, audio.k * MOTION.softAudio).forEach((p) => {
@@ -2635,7 +2729,11 @@
         basis: "motion", rank: 1
       });
     });
-    // 5초 안의 후보는 하나로: 소리 피크 > 약한 소리+움직임 > 움직임 단독
+    return mergeCandidates(out);
+  }
+
+  // 5초 안의 후보는 하나로: 소리 피크 > 약한 소리+움직임 > 움직임 단독
+  function mergeCandidates(out) {
     out.sort((a, b) => a.time - b.time);
     const kept = [];
     out.forEach((c) => {
@@ -2679,6 +2777,9 @@
     if (state.busy) return;
     if (!state.files.length) { toast("먼저 쿼터 영상을 등록하세요", true); return; }
 
+    // ★ 클릭 이벤트 안에서 동기로 AudioContext 를 열어 둔다 (iOS Safari 제스처 컨텍스트)
+    const scanCtx = openScanCtx();
+
     // 골대 박스가 없거나 토글이 꺼져 있으면 기존 오디오 단독 분석
     const roiOn = state.roi.on && state.roi.boxes.length > 0;
     if (state.roi.on && !state.roi.boxes.length) {
@@ -2695,62 +2796,73 @@
     const autoClips = [];
     const failures = [];
     const motionFails = [];
+    state.lastAudioFails = [];
     const t0 = Date.now();
 
-    for (let i = 0; i < N; i++) {
-      const f = state.files[i];
-      setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 준비 중…");
-      await nextFrame();
-
-      let audio = null, motion = null, decoded = null;
-      try {
-        // 1GB MP4 도 오디오(10~20MB)만 떼어내 디코딩한다
-        decoded = await decodeAudioFile(f.file, (stage) => {
-          setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 " +
-            (stage === "extract" ? "오디오만 추첨 중…" : "소리 분석 중…"));
-        });
-        audio = analyzeAudio(decoded.audio, state.sens);
-        if (!audio) throw new Error("decode-failed");
-        if (!f.duration && decoded.audio.duration) f.duration = decoded.audio.duration;
-      } catch (err) {
-        failures.push(f.name + (err && err.code ? " (" + failReason(err.code) + ")" : ""));
-        setScanProgress((i + 1) / N, (i + 1) + "/" + N + " 쿼터 분석 중…");
+    try {
+      for (let i = 0; i < N; i++) {
+        const f = state.files[i];
+        setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 준비 중…");
         await nextFrame();
-        continue;
-      } finally {
-        // AudioBuffer·디코딩 컨텍스트를 바로 비운다 (다음 쿼터 전에 메모리 반환)
-        if (decoded) decoded.release();
-        decoded = null;
-      }
 
-      if (roiOn) {
+        let audio = null, motion = null, decoded = null;
         try {
-          motion = await analyzeMotion(f, state.roi.boxes, (frac) => {
-            setScanProgress((i + frac) / N,
-              (i + 1) + "/" + N + " 쿼터 골대 움직임 분석 중… " + Math.round(frac * 100) + "%");
-          });
-          if (!motion) motionFails.push(f.name);
+          // 1GB MP4 도 오디오(10~20MB)만 떼어내 디코딩한다
+          decoded = await hooks.decodeAudio(f.file, (stage) => {
+            setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 " +
+              (stage === "extract" ? "오디오만 추첨 중…" : "소리 분석 중…"));
+          }, scanCtx);
+          audio = analyzeAudio(decoded.audio, state.sens);
+          if (!audio) throw mp4Err("decode-failed");
+          if (!f.duration && decoded.audio.duration) f.duration = decoded.audio.duration;
         } catch (err) {
-          motion = null;
-          motionFails.push(f.name);
+          // ★ 소리를 못 읽어도 골대 움직임 분석은 그대로 진행한다
+          //   (예전엔 여기서 continue 해서 후보가 0개가 됨 — iOS Safari)
+          audio = null;
+          const code = errCode(err);
+          failures.push(f.name + " (" + failReason(code) + " · " + code + ")");
+          state.lastAudioFails.push({ name: f.name, code: code, detail: (err && err.detail) || "" });
+          setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 " +
+            (roiOn ? "소리 없이 골대 움직임 분석 중…" : "분석 중…"));
+          await nextFrame();
+        } finally {
+          // AudioBuffer·디코딩 컨텍스트를 바로 비운다 (다음 쿼터 전에 메모리 반환)
+          if (decoded) decoded.release();
+          decoded = null;
         }
-      }
 
-      const dur = (audio && audio.duration) || f.duration || 0;
-      buildCandidates(audio, motion).forEach((p) => {
-        const start = clamp(p.time - state.pre, 0, Math.max(0, dur - 1));
-        const end = clamp(p.time + state.post, start + 0.5, dur || start + state.post);
-        autoClips.push({
-          id: ++state.seq, fileId: f.id, peak: p.time, start: start, end: end,
-          strength: clamp(p.norm, 0.05, 1), label: autoLabel(p.norm),
-          basis: p.basis, audioZ: p.audioZ, motionZ: p.motionZ,
-          included: true, manual: false
+        if (roiOn) {
+          try {
+            motion = await analyzeMotion(f, state.roi.boxes, (frac) => {
+              setScanProgress((i + frac) / N,
+                (i + 1) + "/" + N + " 쿼터 골대 움직임 분석 중… " + Math.round(frac * 100) + "%");
+            });
+            if (!motion) motionFails.push(f.name);
+          } catch (err) {
+            motion = null;
+            motionFails.push(f.name);
+          }
+        }
+
+        const dur = (audio && audio.duration) || f.duration || 0;
+        buildCandidates(audio, motion, state.sens).forEach((p) => {
+          const start = clamp(p.time - state.pre, 0, Math.max(0, dur - 1));
+          const end = clamp(p.time + state.post, start + 0.5, dur || start + state.post);
+          autoClips.push({
+            id: ++state.seq, fileId: f.id, peak: p.time, start: start, end: end,
+            strength: clamp(p.norm, 0.05, 1), label: autoLabel(p.norm),
+            basis: p.basis, audioZ: p.audioZ, motionZ: p.motionZ,
+            included: true, manual: false
+          });
         });
-      });
 
-      setScanProgress((i + 1) / N, (i + 1) + "/" + N + " 쿼터 분석 완료");
-      audio = null;
-      await nextFrame();
+        setScanProgress((i + 1) / N, (i + 1) + "/" + N + " 쿼터 분석 완료");
+        audio = null;
+        await nextFrame();
+      }
+    } finally {
+      // 스캔이 끝나면(중간에 예외가 나도) 미리 열어 둔 AudioContext 를 바로 해제
+      releaseCtx(scanCtx);
     }
 
     // 자동 후보만 교체, 수동 추가는 유지
@@ -2769,10 +2881,16 @@
     renderClips();
 
     const countBasis = (b) => autoClips.filter((c) => c.basis === b).length;
-    if (failures.length) {
+    const motionCount = countBasis("motion");
+    if (failures.length && !autoClips.length) {
       el.scanHint.innerHTML = "이 영상은 소리를 읽지 못했어요: <b>" + failures.join(", ") +
         "</b><br />3번에서 <b>＋ 직접 구간 추가</b>로 보면서 직접 골라 주세요.";
       toast("일부 영상은 자동 분석이 안 됐어요 — 직접 추가해 주세요", true);
+    } else if (failures.length) {
+      // 소리는 못 읽었지만 골대 움직임으로 후보를 찾은 경우
+      el.scanHint.innerHTML = "소리는 못 읽었지만 🥅 골대 움직임으로 <b>" + autoClips.length +
+        "개</b>를 찾았어요<small> (" + failures.join(", ") + ")</small><br /> 소리 없이 골대 앞 움직임만 보고 골라 둔 후보예요 — 3번에서 보면서 확인하세요.";
+      toast("소리는 못 읽었지만 골대 움직임으로 " + autoClips.length + "개를 찾았어요");
     } else if (!autoClips.length) {
       el.scanHint.innerHTML = "환호 소리가 뚜렷하지 않았어요. 감도를 <b>민감</b>으로 바꾸거나 직접 추가해 보세요.";
       toast("피크를 찾지 못했어요. 감도를 올려 보세요", true);
@@ -2780,7 +2898,7 @@
       let note = "소리 피크 <b>" + countBasis("audio") + "</b>개";
       if (roiOn) {
         note += " · 🥅 골대+소리 <b>" + countBasis("both") + "</b>개 · 🥅 문전 움직임 <b>" +
-          countBasis("motion") + "</b>개";
+          motionCount + "</b>개";
       }
       note += "를 잡았어요. 근거 배지로 왜 뽑혔는지 확인하세요.";
       if (roiOn && motionFails.length) {
@@ -2801,9 +2919,12 @@
   function buildCandNote(autoClips, failures, motionFails, roiOn) {
     const cnt = (b) => autoClips.filter((c) => c.basis === b).length;
     let html = "";
-    if (failures.length) {
+    if (failures.length && !autoClips.length) {
       html = "⚠ 소리를 읽지 못한 영상 <b>" + failures.join(", ") +
         "</b> — 직접 구간 추가로 보면서 담아 주세요.";
+    } else if (failures.length) {
+      html = "소리는 못 읽었지만 🥅 골대 움직임으로 <b>" + autoClips.length +
+        "개</b>를 찾았어요 · 🥅 문전 움직임 <b>" + cnt("motion") + "</b><br />소리를 읽지 못한 영상: " + failures.join(", ");
     } else if (!autoClips.length) {
       html = "환호 소리가 뚜렷하지 않았어요 · <b>2. 분석</b>에서 감도를 <b>민감</b>으로 바꾸거나 직접 추가해 보세요.";
     } else {
@@ -3296,6 +3417,7 @@
   window.__fhc = {
     state: state,
     scanAll: scanAll,
+    hooks: hooks,
     exportVideo: exportVideo,
     extractAudioOnlyMp4: extractAudioOnlyMp4,
     decodeAudioFile: decodeAudioFile,
