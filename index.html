@@ -999,6 +999,23 @@
     motionFull: 4     // 라벨 점수에서 골대 움직임 z가 이 값이면 만점 (샘플 1:00 골 장면은 3.4~3.5 → ⚽ 골)
   };
   const GOAL_KEY = "fhc_goal_mode";
+  // 골 뒤 멈춤 → 센터 재시작 (2026-12-17 "골이 발생하고나면 항상 센터에 공을 가져다놓고 시작을 해")
+  // 골이 나면 공을 꺼내 센터로 가져가는 동안 경기가 멈췄다가, 킥오프로 다시 움직인다.
+  // 화면 전체 활동량(화면을 잘게 나눈 칸 중 변화가 있는 칸의 비율)을 그 영상의 평소 활동량(중앙값)
+  // 대비로 보고, 후보 뒤에 '한동안 멈춤 → 다시 움직임'이 있으면
+  // 숨겨졌던 후보를 골로 되살린다. 되살리기만 하고 빼지는 않는다.
+  // ⚠ 실제 경기 원본으로 아직 맞추지 않은 값 (샘플은 앱이 만든 하이라이트라 재시작 장면이 잘려 있음)
+  const RESTART = {
+    cols: 16, rows: 9,   // 화면을 이 칸으로 나눠 (320×180 기준 칸 하나 20×20px)
+    cellThr: 3,          // 칸의 평균 밝기 변화가 이 이상이면 '움직인 칸' (압축 잡음 1~2 위)
+    // 카메라 앞을 지나가는 사람은 활동량을 '올릴' 뿐 멈춤을 만들지 못하므로 따로 거르지 않는다
+    smooth: 6,           // 활동량을 이 길이(초)로 평균 내서 본다
+    low: 0.55,           // 평소(중앙값)의 이 비율 아래면 '멈춤'
+    minStop: 8,          // 멈춤이 이만큼(초) 이어져야 한다 — 킥인·짧은 멈춤과 구분
+    resume: 0.85,        // 멈춤 뒤 이 비율 위로 올라오면 '재시작'
+    from: 2, to: 60,     // 후보(환호) 뒤 이 범위(초) 안에서 멈춤이 시작돼야 한다
+    within: 60           // 멈춤이 시작되고 이 안(초)에 재시작해야 한다
+  };
   // 골대 영역(ROI) 움직임 분석 설정
   const MOTION = {
     shortDur: 180,    // 이 길이 이하 영상은 0.5초 간격으로 훑고, 긴 영상은 0.75초 간격
@@ -3074,6 +3091,17 @@
     const n = Math.max(1, Math.floor(dur / step));
     const times = new Float32Array(n);
     const energy = new Float32Array(n);
+    // 화면 전체 활동량 (골 뒤 멈춤 → 재시작 감지용)
+    const act = new Float32Array(n);
+    const whole = { x: 0, y: 0, w: cw, h: ch };
+    let wholePrev = null, wholeCur = new Float32Array(cw * ch);
+    const aCells = new Float64Array(RESTART.cols * RESTART.rows);
+    const aCnt = new Float64Array(RESTART.cols * RESTART.rows);
+    const aMap = new Int32Array(cw * ch);
+    for (let y = 0; y < ch; y++) {
+      const gy = Math.min(RESTART.rows - 1, Math.floor((y * RESTART.rows) / ch));
+      for (let x = 0; x < cw; x++) aMap[y * cw + x] = gy * RESTART.cols + Math.min(RESTART.cols - 1, Math.floor((x * RESTART.cols) / cw));
+    }
     const prev = regions.map((r) => new Float32Array(r.w * r.h));
     const cur = regions.map((r) => new Float32Array(r.w * r.h));
     const maxCells = regions.reduce((m, r) => Math.max(m, r.cells.length), 1);
@@ -3088,8 +3116,24 @@
       if (!ok || v.readyState < 2) {
         skipped++;
         energy[i] = NaN;
+        act[i] = NaN;
+        wholePrev = null;
       } else {
         cx.drawImage(v, 0, 0, cw, ch);
+        sampleLuma(cx, whole, wholeCur);
+        if (wholePrev) {
+          aCells.fill(0); aCnt.fill(0);
+          for (let j = 0; j < wholeCur.length; j++) {
+            const c = aMap[j];
+            aCells[c] += Math.abs(wholeCur[j] - wholePrev[j]);
+            aCnt[c]++;
+          }
+          let moved = 0;
+          for (let c = 0; c < aCells.length; c++) if (aCnt[c] && aCells[c] / aCnt[c] >= RESTART.cellThr) moved++;
+          act[i] = moved / aCells.length;
+        } else act[i] = NaN;
+        if (!wholePrev) wholePrev = new Float32Array(cw * ch);
+        wholePrev.set(wholeCur);
         // 박스 전체 평균과 상위 셀 평균을 섞은 에너지: 0.25*fullMean + 0.75*topCellsMean
         let eTotal = 0, eCnt = 0;
         for (let k = 0; k < regions.length; k++) {
@@ -3139,9 +3183,17 @@
     const sigma = Math.max(madS * 1.4826, med * 0.15, MOTION.sigmaFloor);
     const zs = new Float32Array(n);
     for (let i = 0; i < n; i++) zs[i] = isFinite(energy[i]) ? (energy[i] - med) / sigma : 0;
+    // 활동량을 평소(중앙값) 대비 비율로
+    const av = [];
+    for (let i = 0; i < n; i++) if (isFinite(act[i])) av.push(act[i]);
+    av.sort((a, b) => a - b);
+    const actMed = av.length ? av[av.length >> 1] : 0;
+    const actRatio = new Float32Array(n);
+    for (let i = 0; i < n; i++) actRatio[i] = (isFinite(act[i]) && actMed > 0) ? act[i] / actMed : NaN;
     return {
       duration: dur, step: step, times: times, energy: energy, z: zs,
-      med: med, sigma: sigma, skipped: skipped, regions: regions.length
+      med: med, sigma: sigma, skipped: skipped, regions: regions.length,
+      act: actRatio, actMed: actMed
     };
     } finally {
       // 골대 스캔이 끝나면 <video> 디코더와 프레임 캔버스를 바로 비운다
@@ -3257,11 +3309,40 @@
     return kept;
   }
 
+  // 후보 시각 t 뒤에서 '멈춤 ≥ minStop초 → 재시작'을 찾는다 → {stop, restart} 또는 null
+  function findRestart(motion, t) {
+    if (!motion || !motion.act) return null;
+    const a = motion.act, ts = motion.times, step = motion.step || 0.75;
+    const half = Math.max(1, Math.round(RESTART.smooth / step / 2));
+    const sm = (i) => {
+      let s = 0, k = 0;
+      for (let j = i - half; j <= i + half; j++) if (j >= 0 && j < a.length && isFinite(a[j])) { s += a[j]; k++; }
+      return k ? s / k : NaN;
+    };
+    const i0 = Math.max(0, Math.ceil((t + RESTART.from) / step));
+    const i1 = Math.min(a.length - 1, Math.floor((t + RESTART.to) / step));
+    const need = Math.round(RESTART.minStop / step);
+    for (let i = i0; i <= i1; i++) {
+      if (!(sm(i) < RESTART.low)) continue;
+      // 멈춤이 얼마나 이어지나
+      let j = i;
+      while (j + 1 < a.length && sm(j + 1) < RESTART.low) j++;
+      if (j - i + 1 < need) { i = j; continue; }
+      // 멈춤 시작 뒤 within초 안에 다시 움직이나
+      const lim = Math.min(a.length - 1, i + Math.round(RESTART.within / step));
+      for (let k = j + 1; k <= lim; k++) {
+        if (sm(k) >= RESTART.resume) return { stop: ts[i], restart: ts[k] };
+      }
+      return null;   // 멈추긴 했는데 다시 시작하지 않음 (쿼터 끝 등)
+    }
+    return null;
+  }
+
   // 골 위주 모드: 골이 난 것 같은 장면만 남기고, 나머지는 체크를 끄고 목록에서 숨긴다
   //  골 = 환호량(cheer) ≥ minCheer 이고 [① 제대로 된 환호 + 골대 박스 출렁임] 또는 [② 쿼터 최대 환호]
   //  영상 하나에서 maxPerFile 개까지만 (환호량이 큰 순)
   //  골대 박스가 없거나 움직임을 못 읽었으면(hasMotion=false) 환호량만으로 판단한다
-  function applyGoalMode(list, hasMotion) {
+  function applyGoalMode(list, hasMotion, motion) {
     list.forEach((c) => {
       const cheer = (c.audioZ || 0) >= GOAL.minAudioZ;
       const long = (c.cheer || 0) >= GOAL.minCheer;
@@ -3279,6 +3360,20 @@
         c.label = "🔊 환호만";
       }
     });
+    // 숨겨진 후보 중 뒤에 '멈춤 → 센터 재시작'이 보이면 골로 되살린다 (빼지는 않는다)
+    if (motion && motion.act) {
+      list.forEach((c) => {
+        if (c.included) return;
+        const r = findRestart(motion, c.peak);
+        if (!r) return;
+        c.restart = r;
+        c.included = true;
+        c.goalHidden = false;
+        c.label = "⚽ 골 (재시작)";
+        // 멈춤이 시작될 때까지(세리머니)는 담는다
+        c.end = Math.max(c.end, Math.min(r.stop + 2, c.end + 20));
+      });
+    }
     // 상한: 환호량이 큰 순으로 maxPerFile 개까지만 골로
     const goals = list.filter((c) => c.included).sort((a, b) => (b.cheer || 0) - (a.cheer || 0));
     goals.slice(GOAL.maxPerFile).forEach((c) => {
@@ -3470,7 +3565,7 @@
             included: true, manual: false
           });
         });
-        if (state.goalMode) applyGoalMode(fileClips, !!(goalOn && motion));
+        if (state.goalMode) applyGoalMode(fileClips, !!(goalOn && motion), goalOn ? motion : null);
         // 같은 쿼터에서 겹치는 클립은 합치거나 잘라서, 합친 영상에 같은 장면이 두 번 나오지 않게
         resolveOverlaps(fileClips).forEach((c) => autoClips.push(c));
 
@@ -4095,6 +4190,8 @@
     resizeRoi: resizeRoi,
     setRoiSize: setRoiSize,
     applyGoalMode: applyGoalMode,
+    findRestart: findRestart,
+    RESTART: RESTART,
     GOAL: GOAL,
     selectRoi: selectRoi,
     ROI_STEP: ROI_STEP, ROI_MIN: ROI_MIN, ROI_MAX: ROI_MAX,
