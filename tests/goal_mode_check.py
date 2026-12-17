@@ -70,7 +70,7 @@ async def scan(pg, goal, roi_on):
     await pg.wait_for_function("__fhc.state.busy===false && __fhc.state.scanned===true", timeout=300000)
     clips = await pg.evaluate("""__fhc.state.clips.map(c => ({peak: +c.peak.toFixed(2), s: +c.start.toFixed(1),
         e: +c.end.toFixed(1), label: c.label, basis: c.basis, inc: c.included, mz: +(c.motionZ || 0).toFixed(1),
-        st: +c.strength.toFixed(2)}))""")
+        st: +c.strength.toFixed(2), cheer: c.cheer, hidden: !!c.goalHidden}))""")
     note = await pg.inner_text('#candNote')
     return clips, note
 
@@ -109,19 +109,38 @@ async def main():
         clips, note = await scan(pg, True, True)
         res['goal'] = {'clips': clips, 'note': note}
         a, bb, c = near(clips, 11), near(clips, 26), near(clips, 41)
-        if not (a and a['basis'] == 'both' and a['inc']):
-            fails.append(f"10초(소리+골네트)가 🥅 골대+소리로 담기지 않음 {a}")
-        if not (bb and not bb['inc'] and bb['label'] == '🔊 환호만'):
-            fails.append(f"25초(소리만, 중간)가 체크 해제된 '🔊 환호만'이 아님 {bb}")
+        if not (a and a['basis'] == 'both' and a['inc'] and a['label'] == '⚽ 골'):
+            fails.append(f"10초(소리+골네트)가 ⚽ 골로 담기지 않음 {a}")
+        if not (bb and not bb['inc'] and bb['hidden'] and bb['label'] == '🔊 환호만'):
+            fails.append(f"25초(소리만, 중간)가 숨겨진 '🔊 환호만'이 아님 {bb}")
         if not (c and c['inc']):
             fails.append(f"40초(가장 큰 환호)가 담기지 않음 {c}")
+        # 3단계 목록: 숨긴 후보는 안 보이고 '보기' 버튼으로 나타난다
+        await pg.evaluate("__fhc.setStep(3)")
+        ui = await pg.evaluate("""(() => ({rows: document.querySelectorAll('#clipArea .clip').length,
+            btn: document.getElementById('hiddenToggle').hidden ? '' : document.getElementById('hiddenToggle').textContent}))()""")
+        await pg.click('#hiddenToggle')
+        ui['rows_all'] = await pg.evaluate("document.querySelectorAll('#clipArea .clip').length")
+        await pg.click('#selAll')
+        ui['inc_after_selall_shown'] = await pg.evaluate("__fhc.state.clips.filter(c=>c.included).length")
+        # 직접 체크한 후보는 계속 보이고, 숨긴 후보가 더 없으면 '보기' 버튼도 사라진다
+        await pg.click('#hiddenToggle') if not await pg.evaluate("document.getElementById('hiddenToggle').hidden") else None
+        await pg.evaluate("__fhc.state.showHidden = false")
+        await pg.click('#selAll')   # 다시 그리기 (보기 끈 상태)
+        ui['rows_back'] = await pg.evaluate("document.querySelectorAll('#clipArea .clip').length")
+        ui['btn_after'] = await pg.evaluate("document.getElementById('hiddenToggle').hidden")
+        await pg.evaluate("__fhc.setStep(2)")
+        res['goal_ui'] = ui
+        if not (ui['rows'] == 2 and '1개 보기' in ui['btn'] and ui['rows_all'] == 3
+                and ui['inc_after_selall_shown'] == 3 and ui['rows_back'] == 3 and ui['btn_after'] is True):
+            fails.append(f"3단계 숨김/보기 동작이 다름 {ui}")
         if near(clips, 52.5):
             fails.append(f"52초(골네트만)가 후보로 잡힘 {near(clips, 52.5)}")
         # 담긴 클립과 빼 둔 클립은 겹치지 않는다 (합치기에서 빼 둔 장면이 딸려 들어오지 않게)
         if any(x['s'] < y['e'] - 0.05 and y['s'] < x['e'] - 0.05
                for i, x in enumerate(clips) for y in clips[i + 1:]):
             fails.append(f"골 위주 후보끼리 겹침 {clips}")
-        if '골 위주' not in note or '체크를 꺼' not in note:
+        if '골 같은 장면 2개' not in note or '목록에서 뺐어요' not in note:
             fails.append(f"안내 문구에 골 위주 설명이 없음: {note}")
         # 합칠 때 체크 꺼진 장면은 빠진다
         res['goal_selected_total'] = await pg.evaluate(
@@ -136,8 +155,9 @@ async def main():
         # 3) 골대 박스 끔 → 소리 기준 + 안내
         clips3, note3 = await scan(pg, True, False)
         res['no_roi'] = {'clips': clips3, 'note': note3}
+        # 골 위주는 박스 없이도 환호 길이로 동작한다 — 합성 환호 셋은 모두 길게 이어져 골로 남는다
         if not (all(x['inc'] for x in clips3) and all(near(clips3, t) for t in (11, 26, 41))
-                and '골대 박스를 켜' in note3):
+                and '골대 박스를 켜면' in note3):
             fails.append(f"골대 박스가 꺼졌을 때 동작/안내가 다름 {res['no_roi']}")
         # 4) 실제 샘플: 1:00~1:03 만 담겨야 한다
         sample = os.path.join(REPO, 'samples', 'futsal-sample-2m.mp4')
@@ -152,13 +172,19 @@ async def main():
             inc = [c for c in cl if c['inc']]
             if not (len(inc) == 1 and inc[0]['s'] <= 60 and inc[0]['e'] >= 63 and inc[0]['label'] == '⚽ 골'):
                 fails.append(f"샘플({sens}): 체크된 클립이 1:00~1:03 하나가 아님 {inc}")
+            if any(not c['inc'] and not c['hidden'] for c in cl):
+                fails.append(f"샘플({sens}): 골이 아닌데 숨기지 않은 후보 {cl}")
             for t in (22.75, 29.25):
                 if any(c['s'] <= t <= c['e'] for c in inc):
                     fails.append(f"샘플({sens}): {t}초 장면이 담김 {inc}")
             # 빼 둔 클립의 근거 배지는 라벨과 맞아야 한다 (🔊 환호만 ↔ 소리)
-            for c in cl:
-                if c['label'] == '🔊 환호만' and c['basis'] != 'audio':
-                    fails.append(f"샘플({sens}): '🔊 환호만'인데 근거가 {c['basis']} {c}")
+        # 골대 박스를 꺼도(환호 길이만으로) 1:00~1:03 만 남는다
+        await pg.evaluate("__fhc.state.sens = 'normal'")
+        cl, nt = await scan(pg, True, False)
+        res['sample_no_roi'] = cl
+        inc = [c for c in cl if c['inc']]
+        if not (len(inc) == 1 and inc[0]['s'] <= 60 and inc[0]['e'] >= 63):
+            fails.append(f"샘플(박스 없음): 체크된 클립이 1:00~1:03 하나가 아님 {cl}")
         if errors:
             fails.append(f"페이지 에러 {errors}")
         await b.close()

@@ -88,8 +88,15 @@ async def main():
                 }""", sens)
                 overlaps = [(a, c) for a, c in zip(clips, clips[1:]) if c['s'] < a['e'] - 0.05]
                 missed = [t for t in info['raw'] if not any(c['s'] <= t <= c['e'] for c in clips)]
+                # 맞붙은 클립(골 위주에서 담긴/뺀 클립이 나뉜 경우)은 이어진 하나의 범위로 본다
+                spans = []
+                for c in sorted(clips, key=lambda c: c['s']):
+                    if spans and c['s'] <= spans[-1][1] + 0.05:
+                        spans[-1][1] = max(spans[-1][1], c['e'])
+                    else:
+                        spans.append([c['s'], c['e']])
                 late = [pk for pk in info['peaks']
-                        if not any(c['s'] <= max(0, pk['onset'] - info['pre']) + 0.01 and c['e'] >= pk['endT'] for c in clips)]
+                        if not any(a <= max(0, pk['onset'] - info['pre']) + 0.01 and e >= pk['endT'] for a, e in spans)]
                 entry = {'clips': clips, 'raw_peaks': info['raw'], 'groups': info['peaks'],
                          'overlaps': len(overlaps), 'missed': missed, 'not_covered': late, 'errors': errors,
                          'total': round(sum(c['e'] - c['s'] for c in clips), 2)}

@@ -766,7 +766,7 @@
           <div class="roi-head">
             <div class="opt-txt">
               <div class="t">⚽ 골 장면 위주로 담기</div>
-              <div class="d">큰 환호와 함께 <b>골대 박스가 출렁인 장면</b>(+ 쿼터에서 가장 큰 환호)만 담고, 나머지는 후보 목록에 <b>체크를 꺼 둔 채</b> 남겨요. 위의 골대 박스를 켜야 동작해요.</div>
+              <div class="d"><b>환호가 길게 이어지고 골대 박스가 출렁인 장면</b>만 골로 남기고, 짧은 환호·나이스는 목록에서 빼요(3단계에서 '보기'로 확인). 골대 박스가 꺼져 있으면 환호 길이만으로 골라요.</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="goalToggle" checked />
@@ -798,6 +798,7 @@
           <span class="step-meta" id="clipMeta">0개</span>
         </div>
         <div class="cand-note" id="candNote" hidden></div>
+        <button class="ghost" id="hiddenToggle" type="button" hidden style="margin:6px 0 0"></button>
         <div class="toolrow">
           <button class="mini" id="addClipBtn" type="button">＋ 직접 구간 추가</button>
           <span class="side">▶ 재생으로 확인 · ✂️ 편집</span>
@@ -988,6 +989,13 @@
   const GOAL = {
     loudKeep: 0.95,   // 골대 움직임 없는 후보는 쿼터 최대 환호(이 강도 이상)일 때만 담는다
     minAudioZ: 3.5,   // 담으려면 소리 z가 이 이상 (= 보통 감도 문턱, 감도 설정과 무관)
+    // 골 판정 (2026-12-17 "17분 영상에 30개 … 골이 난 것 같은 구간만"):
+    // 골이 나면 환호가 길게, 여러 번 이어진다. 소리 시작부터 CHEER_WIN초 동안 z가 2를 넘은 만큼을
+    // 초 단위로 더한 '환호량'으로 본다. 샘플 1:00 골 = 18.2, 29초 짧은 함성 = 8.4, 22초 = 0.5
+    cheerWin: 12,     // 환호량을 재는 구간(초)
+    cheerBase: 2,     // 이 z 위로 올라간 만큼만 더한다
+    minCheer: 12,     // 골로 보려면 환호량이 이 이상
+    maxPerFile: 10,   // 한 영상에서 골로 남기는 최대 개수 (환호량 순, 안전장치)
     motionFull: 4     // 라벨 점수에서 골대 움직임 z가 이 값이면 만점 (샘플 1:00 골 장면은 3.4~3.5 → ⚽ 골)
   };
   const GOAL_KEY = "fhc_goal_mode";
@@ -1032,7 +1040,8 @@
     scanned: false,   // 한 번이라도 자동 분석을 끝냈는지
     // 골대 영역: 정규화(0~1) 좌표라 해상도·비율이 다른 쿼터 영상에도 공통 적용된다
     roi: { on: false, boxes: [], active: 0 },
-    goalMode: true
+    goalMode: true,
+    showHidden: false     // 3단계: 골 위주에서 뺀 후보도 보기
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -1062,6 +1071,7 @@
     clipArea: $("#clipArea"), clipMeta: $("#clipMeta"), clipSummary: $("#clipSummary"),
     candNote: $("#candNote"), addClipBtn: $("#addClipBtn"),
     selCount: $("#selCount"), selDur: $("#selDur"), selAll: $("#selAll"), selNone: $("#selNone"),
+    hiddenToggle: $("#hiddenToggle"),
     exportSlot: $("#exportSlot"), expSel: $("#expSel"), expDur: $("#expDur"),
     badgeToggle: $("#badgeToggle"), exportBtn: $("#exportBtn"), exportMeta: $("#exportMeta"),
     expProg: $("#expProg"), expLab: $("#expLab"), expPct: $("#expPct"), expBar: $("#expBar"),
@@ -1808,7 +1818,8 @@
     };
     set(1, state.files.length ? state.files.length + "Q" : "");
     set(2, state.scanned ? "완료" : "");
-    set(3, state.clips.length ? state.clips.length + "개" : "");
+    const visN = state.clips.filter(clipVisible).length;   // 골 위주에서 숨긴 후보는 세지 않는다
+    set(3, visN ? visN + "개" : "");
     const sel = state.clips.filter((c) => c.included).length;
     set(4, sel ? sel + "개" : "");
     document.querySelectorAll(".tab").forEach((t) => {
@@ -3166,9 +3177,19 @@
   }
 
   // 후보의 담을 범위(onset ~ endT)에 골대 움직임 시작을 반영
-  function withSpan(c, p, motion) {
+  // 소리 시작부터 cheerWin초 동안 z가 cheerBase를 넘은 양 (z·초)
+  function cheerArea(audio, from) {
+    if (!audio || !audio.z) return 0;
+    const i0 = Math.max(0, Math.floor(from / 0.5));
+    const i1 = Math.min(audio.z.length, i0 + Math.round(GOAL.cheerWin / 0.5));
+    let sum = 0;
+    for (let i = i0; i < i1; i++) if (audio.z[i] > GOAL.cheerBase) sum += (audio.z[i] - GOAL.cheerBase) * 0.5;
+    return Math.round(sum * 10) / 10;
+  }
+  function withSpan(c, p, motion, audio) {
     c.onset = p.onset;
     c.endT = p.endT;
+    c.cheer = cheerArea(audio, p.onset != null ? p.onset : p.time);
     if (motion && c.basis === "both") {
       const mt = motionPeakTime(motion, p.time, 2.5, 1.5);
       if (mt != null && mt < c.onset) c.onset = Math.max(0, mt - 0.5);
@@ -3197,7 +3218,7 @@
       out.push(withSpan({
         time: p.time, norm: p.norm, audioZ: p.z, motionZ: mz,
         basis: (mz != null && mz >= MOTION.badgeZ) ? "both" : "audio", rank: 3
-      }, p, motion));
+      }, p, motion, audio));
     });
     if (!motion) return mergeCandidates(out);
     const th = motionThresholds(audio.k);
@@ -3209,7 +3230,7 @@
         out.push(withSpan({
           time: p.time, norm: clamp(0.3 + (p.z / audio.k) * 0.35, 0.2, 0.85),
           audioZ: p.z, motionZ: mz, basis: "both", rank: 2
-        }, p, motion));
+        }, p, motion, audio));
       }
     });
     return mergeCandidates(out);
@@ -3230,29 +3251,40 @@
         if (better) kept[kept.length - 1] = c;
         kept[kept.length - 1].onset = onset;
         kept[kept.length - 1].endT = endT;
+        kept[kept.length - 1].cheer = Math.max(last.cheer || 0, c.cheer || 0);
       } else kept.push(c);
     });
     return kept;
   }
 
-  // 골 위주 모드: 골대 움직임이 함께 있었던 장면 + 가장 큰 환호만 담고, 나머지는 체크 해제
-  function applyGoalMode(list) {
+  // 골 위주 모드: 골이 난 것 같은 장면만 남기고, 나머지는 체크를 끄고 목록에서 숨긴다
+  //  골 = 환호량(cheer) ≥ minCheer 이고 [① 제대로 된 환호 + 골대 박스 출렁임] 또는 [② 쿼터 최대 환호]
+  //  영상 하나에서 maxPerFile 개까지만 (환호량이 큰 순)
+  //  골대 박스가 없거나 움직임을 못 읽었으면(hasMotion=false) 환호량만으로 판단한다
+  function applyGoalMode(list, hasMotion) {
     list.forEach((c) => {
       const cheer = (c.audioZ || 0) >= GOAL.minAudioZ;
-      if (c.basis === "both" && !cheer) {
+      const long = (c.cheer || 0) >= GOAL.minCheer;
+      const net = c.basis === "both";
+      const goal = cheer && long && (!hasMotion || net || c.strength >= GOAL.loudKeep);
+      c.included = goal;
+      c.goalHidden = !goal;
+      if (goal) {
+        c.label = "⚽ 골";
+      } else if (net && !cheer) {
         c.label = "🔉 작은 소리";                    // 골대 근처가 움직였지만 환호라 하기엔 작은 소리
-        c.included = false;
-      } else if (c.basis === "both") {
-        const m = clamp((c.motionZ || 0) / GOAL.motionFull, 0, 1);
-        const score = 0.5 * c.strength + 0.5 * m;    // 소리 반 · 골대 움직임 반
-        c.label = autoLabel(score);
-        c.included = true;
-      } else if (cheer && c.strength >= GOAL.loudKeep) {
-        c.included = true;                           // 골대 움직임은 안 보였지만 그 쿼터 최대 환호
+      } else if (cheer && !long) {
+        c.label = "🔊 짧은 환호";                    // 크게 터졌지만 금방 끝남 (나이스·아쉬움 등)
       } else {
         c.label = "🔊 환호만";
-        c.included = false;
       }
+    });
+    // 상한: 환호량이 큰 순으로 maxPerFile 개까지만 골로
+    const goals = list.filter((c) => c.included).sort((a, b) => (b.cheer || 0) - (a.cheer || 0));
+    goals.slice(GOAL.maxPerFile).forEach((c) => {
+      c.included = false;
+      c.goalHidden = true;
+      c.label = "🔊 환호만";
     });
     return list;
   }
@@ -3283,6 +3315,8 @@
       if (joinedLen <= CLIP_JOIN_MAX || c.end <= last.end) {
         const strong = c.strength > last.strength ? c : last;
         last.end = Math.max(last.end, c.end);
+        last.goalHidden = !!(last.goalHidden && c.goalHidden);
+        last.cheer = Math.max(last.cheer || 0, c.cheer || 0);
         last.peak = strong.peak;
         last.strength = Math.max(last.strength, c.strength);
         last.label = strong.label;
@@ -3352,6 +3386,7 @@
     // 골대 박스가 없거나 토글이 꺼져 있으면 기존 오디오 단독 분석
     const roiOn = state.roi.on && state.roi.boxes.length > 0;
     const goalOn = state.goalMode && roiOn;
+    state.showHidden = false;
     if (state.roi.on && !state.roi.boxes.length) {
       toast("골대 영역이 없어 소리만으로 찾을게요", true);
     }
@@ -3431,11 +3466,11 @@
           fileClips.push({
             id: ++state.seq, fileId: f.id, peak: p.time, start: start, end: end,
             strength: clamp(p.norm, 0.05, 1), label: autoLabel(p.norm),
-            basis: p.basis, audioZ: p.audioZ, motionZ: p.motionZ,
+            basis: p.basis, audioZ: p.audioZ, motionZ: p.motionZ, cheer: p.cheer || 0,
             included: true, manual: false
           });
         });
-        if (goalOn && motion) applyGoalMode(fileClips);
+        if (state.goalMode) applyGoalMode(fileClips, !!(goalOn && motion));
         // 같은 쿼터에서 겹치는 클립은 합치거나 잘라서, 합친 영상에 같은 장면이 두 번 나오지 않게
         resolveOverlaps(fileClips).forEach((c) => autoClips.push(c));
 
@@ -3487,7 +3522,9 @@
         note += "<br />골대 움직임을 읽지 못한 영상: <b>" + motionFails.join(", ") + "</b> — 소리만으로 분석했어요";
       }
       el.scanHint.innerHTML = note;
-      toast(autoClips.length + "개의 하이라이트 후보를 찾았어요!");
+      const goalN = autoClips.filter((c) => c.included).length;
+      toast(state.goalMode ? "⚽ 골 같은 장면 " + goalN + "개를 찾았어요!"
+        : autoClips.length + "개의 하이라이트 후보를 찾았어요!");
     }
 
     // 분석이 끝나면 후보 단계로 자동 이동 — 탭으로 언제든 되돌아올 수 있다
@@ -3514,12 +3551,11 @@
       if (roiOn) {
         html += " · 🥅 골대+소리 <b>" + cnt("both") + "</b>";
       }
-      if (goalOn) {
+      if (state.goalMode) {
         const off = autoClips.filter((c) => !c.included).length;
-        html += "<br />⚽ <b>골 위주</b>: <b>" + (autoClips.length - off) + "개</b>를 담고, 골대 움직임이 없거나 소리가 작은 " +
-          "<b>" + off + "개</b>는 체크를 꺼 뒀어요 · 필요한 장면만 체크해서 넣으세요.";
-      } else if (state.goalMode && !roiOn) {
-        html += "<br />골 장면 위주로 담으려면 <b>2. 분석</b>에서 골대 박스를 켜 주세요.";
+        html = "⚽ <b>골 같은 장면 " + (autoClips.length - off) + "개</b>를 찾았어요" +
+          (off ? " · 환호·나이스 등 <b>" + off + "개</b>는 목록에서 뺐어요(아래 '보기'로 확인)" : "");
+        if (!roiOn) html += "<br />지금은 환호 길이만으로 골을 골랐어요 · <b>2. 분석</b>에서 골대 박스를 켜면 더 정확해요.";
       }
       if (roiOn && motionFails.length) html += "<br />골대 움직임을 읽지 못한 영상: " + motionFails.join(", ");
     }
@@ -3565,10 +3601,20 @@
     return '<span class="basis ' + cls + '" title="근거: ' + zs + '">' + BASIS_TXT[c.basis] + "</span>";
   }
 
+  // 골 위주에서 뺀 후보(goalHidden)는 '보기'를 누르기 전엔 목록에 없다. 직접 체크하면 계속 보인다
+  function clipVisible(c) {
+    return state.showHidden || !c.goalHidden || c.included || c.manual;
+  }
   function renderClips() {
     const keepId = inlineId;
     state.clips.sort((a, b) => (orderOf(a.fileId) - orderOf(b.fileId)) || (a.start - b.start));
-    const n = state.clips.length;
+    const hiddenN = state.clips.filter((c) => c.goalHidden && !c.included && !c.manual).length;
+    el.hiddenToggle.hidden = hiddenN === 0;
+    el.hiddenToggle.textContent = state.showHidden
+      ? "골 아닌 후보 " + hiddenN + "개 숨기기"
+      : "골 아닌 후보 " + hiddenN + "개 보기";
+    const shown = state.clips.filter(clipVisible);
+    const n = shown.length;
     el.clipMeta.textContent = n + "개";
     el.clipSummary.hidden = n === 0;
     el.clipArea.innerHTML = "";
@@ -3579,7 +3625,7 @@
     } else {
       const ul = document.createElement("ul");
       ul.className = "clips";
-      state.clips.forEach((c) => {
+      shown.forEach((c) => {
         const li = document.createElement("li");
         li.className = "clip" + (c.included ? " sel" : " off");
         li.dataset.cid = c.id;
@@ -3652,12 +3698,17 @@
     if (act === "edit") { openEdit(c.id); return; }
   });
 
+  // 전체 선택·해제는 지금 목록에 보이는 후보에만
   el.selAll.addEventListener("click", () => {
-    state.clips.forEach((c) => (c.included = true));
+    state.clips.filter(clipVisible).forEach((c) => (c.included = true));
     renderClips();
   });
   el.selNone.addEventListener("click", () => {
-    state.clips.forEach((c) => (c.included = false));
+    state.clips.filter(clipVisible).forEach((c) => (c.included = false));
+    renderClips();
+  });
+  el.hiddenToggle.addEventListener("click", () => {
+    state.showHidden = !state.showHidden;
     renderClips();
   });
 
