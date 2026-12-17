@@ -999,6 +999,17 @@
     motionFull: 4     // 라벨 점수에서 골대 움직임 z가 이 값이면 만점 (샘플 1:00 골 장면은 3.4~3.5 → ⚽ 골)
   };
   const GOAL_KEY = "fhc_goal_mode";
+  // 쉬는 시간 빼기 (2026-12-17 "50초 이후에는 경기중이 아니고 쉬는시간에 잡담하는건데 이걸 잘라낼 수 있는 방법")
+  // 쉬는 시간엔 사람들이 카메라 바로 앞에 서서 떠든다 → 소리는 길고 크게, 골대 박스도 움직여서 '골'로 잡혔다.
+  // 경기 중엔 화면 아래쪽 대부분이 잔디(제보 영상 83~84%)인데, 쉬는 시간엔 카메라 앞 사람에 가려
+  // 55~75%로 떨어진다. 그 영상에서 잔디가 잘 보일 때(80퍼센타일)를 기준으로, 클립 구간의 절반 이상이
+  // 기준의 90% 아래면 '☕ 쉬는 시간'으로 빼 둔다. 잠깐 지나가는 사람(몇 초)은 절반을 넘지 못한다.
+  const BREAK = {
+    lowerFrom: 0.45,     // 화면 세로 45% 아래만 본다 (하늘·펜스 제외)
+    clearPct: 0.8,       // '잔디가 잘 보이는' 기준 = 잔디 비율의 80퍼센타일
+    ratio: 0.9,          // 기준의 이 비율 아래면 '가려짐'
+    share: 0.5           // 클립의 이 비율 이상이 가려져 있으면 쉬는 시간
+  };
   // 골 뒤 멈춤 → 센터 재시작 (2026-12-17 "골이 발생하고나면 항상 센터에 공을 가져다놓고 시작을 해")
   // 골이 나면 공을 꺼내 센터로 가져가는 동안 경기가 멈췄다가, 킥오프로 다시 움직인다.
   // 화면 전체 활동량(화면을 잘게 나눈 칸 중 변화가 있는 칸의 비율)을 그 영상의 평소 활동량(중앙값)
@@ -3021,6 +3032,25 @@
     });
   }
 
+  // 화면 아래쪽(y0 아래)에서 잔디 초록(색상 85~165°, 채도 0.25+, 밝기 0.15+) 픽셀 비율 — 2픽셀 간격으로
+  // 형광 연두 조끼(색상 70~80°)는 잔디로 세지 않는다
+  function turfShare(cx, w, h, y0) {
+    const d = cx.getImageData(0, y0, w, h - y0).data;
+    let g = 0, all = 0;
+    for (let y = 0; y < h - y0; y += 2) {
+      for (let x = 0; x < w; x += 2) {
+        const j = (y * w + x) * 4;
+        const r = d[j], gg = d[j + 1], b = d[j + 2];
+        const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
+        all++;
+        if (mx !== gg || mx < 38 || mx - mn < 0.25 * mx) continue;   // 초록이 가장 큰 채널이고 충분히 진하고 밝을 때만
+        const hue = 60 * ((b - r) / (mx - mn)) + 120;
+        if (hue >= 85 && hue <= 165) g++;
+      }
+    }
+    return all ? g / all : NaN;
+  }
+
   function sampleLuma(cx, r, out) {
     const d = cx.getImageData(r.x, r.y, r.w, r.h).data;
     const len = r.w * r.h;
@@ -3093,6 +3123,8 @@
     const energy = new Float32Array(n);
     // 화면 전체 활동량 (골 뒤 멈춤 → 재시작 감지용)
     const act = new Float32Array(n);
+    const turf = new Float32Array(n);   // 화면 아래쪽 잔디 비율 (쉬는 시간 감지용)
+    const turfY = Math.floor(ch * BREAK.lowerFrom);
     const whole = { x: 0, y: 0, w: cw, h: ch };
     let wholePrev = null, wholeCur = new Float32Array(cw * ch);
     const aCells = new Float64Array(RESTART.cols * RESTART.rows);
@@ -3117,9 +3149,11 @@
         skipped++;
         energy[i] = NaN;
         act[i] = NaN;
+        turf[i] = NaN;
         wholePrev = null;
       } else {
         cx.drawImage(v, 0, 0, cw, ch);
+        turf[i] = turfShare(cx, cw, ch, turfY);
         sampleLuma(cx, whole, wholeCur);
         if (wholePrev) {
           aCells.fill(0); aCnt.fill(0);
@@ -3190,10 +3224,17 @@
     const actMed = av.length ? av[av.length >> 1] : 0;
     const actRatio = new Float32Array(n);
     for (let i = 0; i < n; i++) actRatio[i] = (isFinite(act[i]) && actMed > 0) ? act[i] / actMed : NaN;
+    // 잔디 비율을 '잔디가 잘 보일 때(80퍼센타일)' 대비로
+    const tv = [];
+    for (let i = 0; i < n; i++) if (isFinite(turf[i])) tv.push(turf[i]);
+    tv.sort((a, b) => a - b);
+    const turfClear = tv.length ? tv[Math.min(tv.length - 1, Math.floor(tv.length * BREAK.clearPct))] : 0;
+    const turfRatio = new Float32Array(n);
+    for (let i = 0; i < n; i++) turfRatio[i] = (isFinite(turf[i]) && turfClear > 0.05) ? turf[i] / turfClear : NaN;
     return {
       duration: dur, step: step, times: times, energy: energy, z: zs,
       med: med, sigma: sigma, skipped: skipped, regions: regions.length,
-      act: actRatio, actMed: actMed
+      act: actRatio, actMed: actMed, turf: turfRatio, turfClear: turfClear
     };
     } finally {
       // 골대 스캔이 끝나면 <video> 디코더와 프레임 캔버스를 바로 비운다
@@ -3309,6 +3350,19 @@
     return kept;
   }
 
+  // 클립 구간이 쉬는 시간(카메라 앞 사람에 가려짐)인지 → 가려진 비율(0~1) 또는 null(측정 없음)
+  function breakShare(motion, from, to) {
+    if (!motion || !motion.turf) return null;
+    let hid = 0, k = 0;
+    for (let i = 0; i < motion.times.length; i++) {
+      const t = motion.times[i];
+      if (t < from || t > to || !isFinite(motion.turf[i])) continue;
+      k++;
+      if (motion.turf[i] < BREAK.ratio) hid++;
+    }
+    return k >= 4 ? hid / k : null;
+  }
+
   // 후보 시각 t 뒤에서 '멈춤 ≥ minStop초 → 재시작'을 찾는다 → {stop, restart} 또는 null
   function findRestart(motion, t) {
     if (!motion || !motion.act) return null;
@@ -3372,6 +3426,18 @@
         c.label = "⚽ 골 (재시작)";
         // 멈춤이 시작될 때까지(세리머니)는 담는다
         c.end = Math.max(c.end, Math.min(r.stop + 2, c.end + 20));
+      });
+    }
+    // 쉬는 시간(카메라 앞에 사람이 서서 떠드는 장면)은 골이어도 뺀다
+    if (motion && motion.turf) {
+      list.forEach((c) => {
+        const sh = breakShare(motion, c.start, c.end);
+        c.breakShare = sh;
+        if (sh != null && sh >= BREAK.share) {
+          c.included = false;
+          c.goalHidden = true;
+          c.label = "☕ 쉬는 시간";
+        }
       });
     }
     // 상한: 환호량이 큰 순으로 maxPerFile 개까지만 골로
@@ -4191,6 +4257,8 @@
     setRoiSize: setRoiSize,
     applyGoalMode: applyGoalMode,
     findRestart: findRestart,
+    breakShare: breakShare,
+    BREAK: BREAK,
     RESTART: RESTART,
     GOAL: GOAL,
     selectRoi: selectRoi,
