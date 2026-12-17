@@ -766,7 +766,7 @@
           <div class="roi-head">
             <div class="opt-txt">
               <div class="t">⚽ 골 장면 위주로 담기</div>
-              <div class="d">골대 박스가 함께 출렁인 장면과 <b>가장 큰 환호</b>만 담고, 나머지 환호는 후보 목록에 <b>체크를 꺼 둔 채</b> 남겨요. 위의 골대 박스를 켜야 동작해요.</div>
+              <div class="d">큰 환호와 함께 <b>골대 박스가 출렁인 장면</b>(+ 쿼터에서 가장 큰 환호)만 담고, 나머지는 후보 목록에 <b>체크를 꺼 둔 채</b> 남겨요. 위의 골대 박스를 켜야 동작해요.</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="goalToggle" checked />
@@ -977,14 +977,18 @@
   const ONSET_BACK = 4;       // 피크에서 최대 이만큼(초)만 거슬러 올라간다
   const CLIP_JOIN_MAX = 45;   // 겹치는 클립을 합쳤을 때 이 길이(초)까지만 한 클립으로
   // 골 위주 모드 (2026-12-17 기본값) — 소리만 큰 장면이 너무 많이 잡혀서
-  //  - 소리 피크 앞뒤로 골대 박스가 출렁였으면(🥅 골대+소리) 담는다
-  //  - 골대 움직임이 없어도 그 쿼터에서 가장 큰 환호급(강도 loudKeep 이상)이면 담는다
-  //    (멀리 있는 작은 골대는 화면에서 몇 픽셀뿐이라 움직임이 잡히지 않는다 — 샘플 29초 장면)
-  //  - 나머지 '소리만' 후보는 목록에 남기되 체크를 꺼 둔다 (합친 영상에서 빠짐)
+  //  - '제대로 된 환호'(z가 보통 감도 문턱 이상)에 골대 박스 출렁임이 함께 있어야 담는다(🥅 골대+소리)
+  //    민감 감도는 후보를 더 보여 줄 뿐, 약한 소리 후보는 체크를 꺼 둔다
+  //  - 골대 움직임이 없으면 그 쿼터에서 가장 큰 환호(강도 loudKeep 이상)만 담는다
+  //    (멀리 있는 작은 골대는 화면에서 몇 픽셀뿐이라 움직임이 잡히지 않는다)
+  //  - 나머지는 목록에 남기되 체크를 꺼 둔다 (합친 영상에서 빠짐)
   //  - 움직임만 있는 장면은 잡지 않는다: 카메라 앞을 지나가는 사람이 골대 박스를 가려 z 10~14가 나온다
+  // 기준 장면 (2026-12-17 사용자 확인, samples/futsal-sample-2m.mp4): 하이라이트는 1:00~1:03 하나.
+  //  22.75초(소리 z 2.9 + 통행인 움직임 3.2)와 29.25초(짧은 함성 z 9.4, 최대 대비 0.82, 골대 움직임 없음)는 빠져야 한다
   const GOAL = {
-    loudKeep: 0.75,   // 소리만 후보 중 이 강도(쿼터 최대 환호 대비) 이상은 담아 둔다
-    motionFull: 4.5   // 라벨 점수에서 골대 움직임 z가 이 값이면 만점 (샘플의 골대+소리 장면은 3~4)
+    loudKeep: 0.95,   // 골대 움직임 없는 후보는 쿼터 최대 환호(이 강도 이상)일 때만 담는다
+    minAudioZ: 3.5,   // 담으려면 소리 z가 이 이상 (= 보통 감도 문턱, 감도 설정과 무관)
+    motionFull: 4     // 라벨 점수에서 골대 움직임 z가 이 값이면 만점 (샘플 1:00 골 장면은 3.4~3.5 → ⚽ 골)
   };
   const GOAL_KEY = "fhc_goal_mode";
   // 골대 영역(ROI) 움직임 분석 설정
@@ -3234,13 +3238,17 @@
   // 골 위주 모드: 골대 움직임이 함께 있었던 장면 + 가장 큰 환호만 담고, 나머지는 체크 해제
   function applyGoalMode(list) {
     list.forEach((c) => {
-      if (c.basis === "both") {
+      const cheer = (c.audioZ || 0) >= GOAL.minAudioZ;
+      if (c.basis === "both" && !cheer) {
+        c.label = "🔉 작은 소리";                    // 골대 근처가 움직였지만 환호라 하기엔 작은 소리
+        c.included = false;
+      } else if (c.basis === "both") {
         const m = clamp((c.motionZ || 0) / GOAL.motionFull, 0, 1);
         const score = 0.5 * c.strength + 0.5 * m;    // 소리 반 · 골대 움직임 반
         c.label = autoLabel(score);
         c.included = true;
-      } else if (c.strength >= GOAL.loudKeep) {
-        c.included = true;                           // 골대 움직임은 안 보였지만 가장 큰 환호급
+      } else if (cheer && c.strength >= GOAL.loudKeep) {
+        c.included = true;                           // 골대 움직임은 안 보였지만 그 쿼터 최대 환호
       } else {
         c.label = "🔊 환호만";
         c.included = false;
@@ -3280,7 +3288,9 @@
         last.label = strong.label;
         last.audioZ = Math.max(last.audioZ || 0, c.audioZ || 0);
         if (c.motionZ != null) last.motionZ = Math.max(last.motionZ || 0, c.motionZ);
-        if (c.basis === "both") last.basis = "both";
+        // 담긴 클립은 골대 근거가 하나라도 있으면 🥅, 빼 둔 클립은 라벨과 맞게 강한 쪽 근거를 따른다
+        last.basis = last.included ? ((c.basis === "both" || last.basis === "both") ? "both" : "audio")
+          : strong.basis;
       } else {
         c.start = last.end;
         if (c.end - c.start >= 1) out.push(c);
@@ -3506,7 +3516,7 @@
       }
       if (goalOn) {
         const off = autoClips.filter((c) => !c.included).length;
-        html += "<br />⚽ <b>골 위주</b>: <b>" + (autoClips.length - off) + "개</b>를 담고, 소리만 큰 " +
+        html += "<br />⚽ <b>골 위주</b>: <b>" + (autoClips.length - off) + "개</b>를 담고, 골대 움직임이 없거나 소리가 작은 " +
           "<b>" + off + "개</b>는 체크를 꺼 뒀어요 · 필요한 장면만 체크해서 넣으세요.";
       } else if (state.goalMode && !roiOn) {
         html += "<br />골 장면 위주로 담으려면 <b>2. 분석</b>에서 골대 박스를 켜 주세요.";

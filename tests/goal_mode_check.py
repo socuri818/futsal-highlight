@@ -11,6 +11,10 @@
   - 골대 박스를 끄면 골 위주 모드여도 소리 기준으로 동작하고 안내가 붙는다
   - 처음 쓰는 사람은 골대 박스(좌우)와 골 위주 모드가 켜진 채 시작한다
 
+실제 기준 장면 (samples/futsal-sample-2m.mp4, 2026-12-17 사용자 확인 — "1분~1분3초가 하이라이트")
+  - 기본 좌우 박스 + 골 위주에서, 보통·민감 모두 체크된 클립은 1:00~1:03을 덮는 하나뿐
+  - 22.75초(약한 소리 + 카메라 앞 통행인 움직임)·29.25초(짧은 함성, 골대 움직임 없음)는 체크 꺼짐
+
 사용:
     python3 tests/goal_mode_check.py
 """
@@ -135,6 +139,26 @@ async def main():
         if not (all(x['inc'] for x in clips3) and all(near(clips3, t) for t in (11, 26, 41))
                 and '골대 박스를 켜' in note3):
             fails.append(f"골대 박스가 꺼졌을 때 동작/안내가 다름 {res['no_roi']}")
+        # 4) 실제 샘플: 1:00~1:03 만 담겨야 한다
+        sample = os.path.join(REPO, 'samples', 'futsal-sample-2m.mp4')
+        await pg.evaluate("localStorage.clear()")
+        await pg.reload()
+        await pg.set_input_files('#fileInput', sample)
+        await pg.wait_for_function("__fhc.state.files.length===1 && __fhc.state.files[0].duration>0")
+        for sens in ('normal', 'high'):
+            await pg.evaluate("(s) => { __fhc.state.sens = s; }", sens)
+            cl, nt = await scan(pg, True, True)
+            res['sample_' + sens] = cl
+            inc = [c for c in cl if c['inc']]
+            if not (len(inc) == 1 and inc[0]['s'] <= 60 and inc[0]['e'] >= 63 and inc[0]['label'] == '⚽ 골'):
+                fails.append(f"샘플({sens}): 체크된 클립이 1:00~1:03 하나가 아님 {inc}")
+            for t in (22.75, 29.25):
+                if any(c['s'] <= t <= c['e'] for c in inc):
+                    fails.append(f"샘플({sens}): {t}초 장면이 담김 {inc}")
+            # 빼 둔 클립의 근거 배지는 라벨과 맞아야 한다 (🔊 환호만 ↔ 소리)
+            for c in cl:
+                if c['label'] == '🔊 환호만' and c['basis'] != 'audio':
+                    fails.append(f"샘플({sens}): '🔊 환호만'인데 근거가 {c['basis']} {c}")
         if errors:
             fails.append(f"페이지 에러 {errors}")
         await b.close()
