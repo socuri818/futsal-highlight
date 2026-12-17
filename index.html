@@ -348,6 +348,17 @@
     width: 22px; height: 22px; border-radius: 50%; background: var(--green); border: 3px solid #fff;
   }
   .roi-slider input[type=range]:disabled { opacity: .38; cursor: not-allowed; }
+  /* AI 골 확인 설정 */
+  .ai-body { display: grid; gap: 8px; margin-top: 10px; }
+  .ai-row { display: flex; align-items: center; gap: 10px; }
+  .ai-row .lab { flex: 0 0 52px; font-size: 12px; font-weight: 700; color: var(--muted); }
+  .ai-row input, .ai-row select {
+    flex: 1; min-width: 0; height: 42px; padding: 0 12px; border-radius: 12px;
+    border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);
+    font-family: inherit; font-size: 16px;   /* 16px 미만이면 아이폰 Safari 가 입력할 때 화면을 확대한다 */
+  }
+  .ai-why { margin-top: 6px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+  .ai-why b { color: var(--ink); }
   .basis {
     display: inline-flex; align-items: center; gap: 3px;
     padding: 3px 8px; border-radius: var(--radius-pill);
@@ -775,6 +786,30 @@
             </label>
           </div>
         </div>
+        <div class="field roi-field">
+          <div class="roi-head">
+            <div class="opt-txt">
+              <div class="t">🤖 AI로 골 확인 (Claude)</div>
+              <div class="d">후보를 넉넉하게 잡은 뒤, 후보마다 장면 사진 여러 장을 Claude에게 보내 <b>정말 골인지</b>와 <b>공격 시작~세리머니 끝</b> 편집점을 받아요. 내 Anthropic API 키가 필요하고, 사용량만큼 요금이 나와요.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="aiToggle" />
+              <span class="track"></span>
+              <span class="sr-only">AI로 골 확인</span>
+            </label>
+          </div>
+          <div class="ai-body" id="aiBody" hidden>
+            <label class="ai-row"><span class="lab">API 키</span>
+              <input type="password" id="aiKey" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" /></label>
+            <label class="ai-row"><span class="lab">모델</span>
+              <select id="aiModel">
+                <option value="claude-sonnet-5-5">Sonnet 5.5 · 추천</option>
+                <option value="claude-haiku-5-5">Haiku 5.5 · 가장 저렴</option>
+                <option value="claude-opus-5-5">Opus 5.5 · 가장 꼼꼼</option>
+              </select></label>
+            <p class="hint" id="aiHint">키는 <b>이 기기 브라우저에만</b> 저장되고, 장면 사진은 판정을 위해 Anthropic API로만 전송돼요. 다른 사람과 같이 쓰는 기기라면 끝난 뒤 키를 지워 주세요. <button class="ghost" id="aiForget" type="button" style="margin:0">키 지우기</button></p>
+          </div>
+        </div>
         <button class="btn primary" id="scanBtn" type="button">🔊 하이라이트 자동 찾기</button>
         <div class="progress" id="scanProg" hidden>
           <div class="prog-lab"><span id="scanLab">준비 중…</span><b id="scanPct">0%</b></div>
@@ -999,6 +1034,23 @@
     motionFull: 4     // 라벨 점수에서 골대 움직임 z가 이 값이면 만점 (샘플 1:00 골 장면은 3.4~3.5 → ⚽ 골)
   };
   const GOAL_KEY = "fhc_goal_mode";
+  // AI 골 확인 (2026-12-17 "골이 아닌 장면이 너무 많이 섞여 들어와 · 골인 장면이 빠지는 경우도 다수")
+  // 소리·골대 움직임은 골과 '그냥 환호'를 가르지 못한다. 후보를 넉넉하게(민감) 잡고,
+  // 후보마다 장면 사진을 Claude 에게 보여 골인지와 편집점(공격 시작~세리머니 끝)을 받는다.
+  const AI_KEY = "fhc_ai_v1";
+  const AI_MODELS = ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"];
+  const AI = {
+    endpoint: "https://api.anthropic.com/v1/messages",
+    maxPerFile: 40,      // 한 영상에서 AI에게 보여 줄 최대 후보 수 (환호량 순) — 비용 상한
+    frameW: 768,         // 보내는 사진 폭(px). 768×432 ≈ 448 visual tokens
+    minFrames: 8,
+    maxFrames: 18,
+    frameGap: 1.5,       // 사진 간격(초) 목표
+    pad: 4,              // 후보 구간 앞뒤로 이만큼 더 보여 준다(초)
+    parallel: 3,         // 동시에 보내는 요청 수
+    minConf: 0.5,        // 이 확신 이상일 때만 골로 담는다
+    timeoutMs: 120000
+  };
   // 골대 영역(ROI) 움직임 분석 설정
   const MOTION = {
     shortDur: 180,    // 이 길이 이하 영상은 0.5초 간격으로 훑고, 긴 영상은 0.75초 간격
@@ -1041,7 +1093,8 @@
     // 골대 영역: 정규화(0~1) 좌표라 해상도·비율이 다른 쿼터 영상에도 공통 적용된다
     roi: { on: false, boxes: [], active: 0 },
     goalMode: true,
-    showHidden: false     // 3단계: 골 위주에서 뺀 후보도 보기
+    showHidden: false,    // 3단계: 골 위주에서 뺀 후보도 보기
+    ai: { on: false, key: "", model: "claude-sonnet-5-5" }
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -1072,6 +1125,8 @@
     candNote: $("#candNote"), addClipBtn: $("#addClipBtn"),
     selCount: $("#selCount"), selDur: $("#selDur"), selAll: $("#selAll"), selNone: $("#selNone"),
     hiddenToggle: $("#hiddenToggle"),
+    aiToggle: $("#aiToggle"), aiBody: $("#aiBody"), aiKey: $("#aiKey"), aiModel: $("#aiModel"),
+    aiForget: $("#aiForget"),
     exportSlot: $("#exportSlot"), expSel: $("#expSel"), expDur: $("#expDur"),
     badgeToggle: $("#badgeToggle"), exportBtn: $("#exportBtn"), exportMeta: $("#exportMeta"),
     expProg: $("#expProg"), expLab: $("#expLab"), expPct: $("#expPct"), expBar: $("#expBar"),
@@ -1238,6 +1293,7 @@
   }
 
   function scanBtnLabel() {
+    if (state.ai.on && state.ai.key) return "🤖 AI로 골 장면 찾기";
     return state.roi.on && state.roi.boxes.length ? "🥅 소리 + 골대 하이라이트 찾기" : "🔊 하이라이트 자동 찾기";
   }
   function refreshScanBtn() { if (!state.busy) el.scanBtn.textContent = scanBtnLabel(); }
@@ -2153,7 +2209,21 @@
   const MOOV_MAX = 96 * 1024 * 1024;
   const audioStats = [];
   // 스캔에서 쓰는 훅 — 테스트가 오디오 디코딩을 강제로 실패시킬 수 있게 뚫어 둔다
-  const hooks = { decodeAudio: decodeAudioFile };
+  const hooks = {
+    decodeAudio: decodeAudioFile,
+    // 브라우저에서 Claude API 를 직접 부른다 (내 키를 내 기기에서 쓰는 용도)
+    aiFetch: (body) => fetch(AI.endpoint, {
+      method: "POST",
+      signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(AI.timeoutMs) : undefined,
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": state.ai.key,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true"
+      },
+      body: JSON.stringify(body)
+    })
+  };
 
   function mp4Err(code) {
     const e = new Error(code);
@@ -3257,6 +3327,165 @@
     return kept;
   }
 
+  /* ---------- AI 골 확인 ---------- */
+  const AI_PROMPT = [
+    "You review amateur futsal footage filmed from a fixed camera at the side or corner of the pitch.",
+    "The images are frames from ONE candidate moment, in time order. Each frame is preceded by its",
+    "timestamp in seconds of the source video.",
+    "",
+    "Decide whether a GOAL is scored in this window: the ball goes into the net (or clearly over the goal line).",
+    "A shot that is saved, blocked, hits the post or goes wide is NOT a goal. Cheering alone is NOT evidence.",
+    "Strong supporting signs: players celebrating together, the conceding team retrieving the ball from the net,",
+    "players walking back and restarting from the centre.",
+    "",
+    "Also choose edit points in source-video seconds:",
+    "- start: when the attacking move that leads to the shot begins (possession won, or the attack starts going forward)",
+    "- end: when the celebration ends or players head back for the restart",
+    "If it is not a goal, give start/end of the main action anyway.",
+    "",
+    "Reply with ONLY this JSON object, no other text:",
+    '{"goal": true or false, "confidence": number 0..1, "goal_time": seconds or null,',
+    ' "start": seconds, "end": seconds, "reason": "one short sentence in Korean"}'
+  ].join("\n");
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const escapeHtml = (t) => String(t).replace(/[&<>"']/g, (ch) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+  function aiError(code, msg) { const e = new Error(msg || code); e.code = code; return e; }
+
+  // 후보 구간에서 사진을 고르게 뽑는다 (JPEG base64)
+  async function aiGrabFrames(file, from, to) {
+    const v = getMotionVideo();
+    if (v.dataset.srcKey !== file.url) {
+      v.dataset.srcKey = file.url;
+      v.src = file.url;
+      if (!(await waitEvent(v, "loadedmetadata", 12000))) return [];
+    } else if (v.readyState < 1) {
+      if (!(await waitEvent(v, "loadedmetadata", 12000))) return [];
+    }
+    const vw = v.videoWidth || file.w || 1280, vh = v.videoHeight || file.h || 720;
+    const w = Math.min(AI.frameW, vw), h = Math.max(2, Math.round((w * vh) / vw));
+    const cv = document.createElement("canvas");
+    cv.width = w; cv.height = h;
+    const cx = cv.getContext("2d", { alpha: false });
+    const span = Math.max(0.5, to - from);
+    const n = clamp(Math.round(span / AI.frameGap) + 1, AI.minFrames, AI.maxFrames);
+    const out = [];
+    for (let k = 0; k < n; k++) {
+      const t = Math.min(Math.max(0, from + (span * k) / (n - 1)), (file.duration || to) - 0.05);
+      const ok = await seekExact(v, t, MOTION.seekMs);
+      if (!ok || v.readyState < 2) continue;
+      cx.drawImage(v, 0, 0, w, h);
+      const url = cv.toDataURL("image/jpeg", 0.78);
+      out.push({ t: Math.round(t * 10) / 10, data: url.slice(url.indexOf(",") + 1) });
+    }
+    cv.width = cv.height = 0;
+    return out;
+  }
+
+  // Claude 에게 한 후보를 물어본다 → {goal, confidence, goal_time, start, end, reason}
+  async function aiJudge(frames, candidate) {
+    const content = [{ type: "text", text: AI_PROMPT + "\n\nCandidate window: " +
+      candidate.from.toFixed(1) + "s to " + candidate.to.toFixed(1) + "s (loud reaction around " +
+      candidate.peak.toFixed(1) + "s)." }];
+    frames.forEach((fr) => {
+      content.push({ type: "text", text: "t=" + fr.t.toFixed(1) + "s" });
+      content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: fr.data } });
+    });
+    const body = { model: state.ai.model, max_tokens: 4000, messages: [{ role: "user", content: content }] };
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let res;
+      try {
+        res = await hooks.aiFetch(body);
+      } catch (e) {
+        lastErr = aiError("network", e && e.message);
+        await sleep(1500 * (attempt + 1));
+        continue;
+      }
+      if (res.status === 401 || res.status === 403) throw aiError("auth", "API 키가 맞지 않거나 권한이 없어요");
+      if (res.status === 429 || res.status === 529 || res.status >= 500) {
+        lastErr = aiError("busy", "HTTP " + res.status);
+        await sleep(3000 * (attempt + 1));
+        continue;
+      }
+      let json = null;
+      try { json = await res.json(); } catch (e) {}
+      if (!res.ok) {
+        const msg = json && json.error && json.error.message ? json.error.message : "HTTP " + res.status;
+        if (res.status === 400 && /credit|balance|billing/i.test(msg)) throw aiError("billing", msg);
+        throw aiError("bad-request", msg);
+      }
+      const text = ((json && json.content) || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+      const a = text.indexOf("{"), b = text.lastIndexOf("}");
+      if (a < 0 || b <= a) throw aiError("parse", text.slice(0, 120));
+      let r;
+      try { r = JSON.parse(text.slice(a, b + 1)); } catch (e) { throw aiError("parse", text.slice(0, 120)); }
+      return {
+        goal: r.goal === true,
+        confidence: clamp(Number(r.confidence) || 0, 0, 1),
+        goalTime: isFinite(Number(r.goal_time)) && r.goal_time !== null ? Number(r.goal_time) : null,
+        start: Number(r.start), end: Number(r.end),
+        reason: String(r.reason || "").slice(0, 160)
+      };
+    }
+    throw lastErr || aiError("busy");
+  }
+
+  // 한 쿼터의 후보를 AI 로 확인하고 결과를 클립에 반영한다
+  //  골(확신 ≥ minConf) → 담음 · 편집점 교체 / 골 아님 → 숨김 / 실패 → 소리·움직임 판단 유지
+  async function aiReview(file, clips, dur, onProgress, stop) {
+    const order = clips.slice().sort((a, b) => (b.cheer || 0) - (a.cheer || 0) || b.strength - a.strength);
+    const pick = order.slice(0, AI.maxPerFile);
+    order.slice(AI.maxPerFile).forEach((c) => {
+      c.included = false; c.goalHidden = true; c.label = "🤖 확인 안 함";
+    });
+    const res = { asked: pick.length, goals: 0, failed: 0, fatal: null };
+    let next = 0, done = 0;
+    // 사진 뽑기는 영상 하나로 차례대로, 요청은 여러 개를 동시에
+    const inflight = [];
+    const ask = async (c, frames) => {
+      try {
+        if (!frames.length) throw aiError("frames");
+        const r = await aiJudge(frames, { from: c.aiFrom, to: c.aiTo, peak: c.peak });
+        c.ai = r;
+        if (r.goal && r.confidence >= AI.minConf) {
+          res.goals++;
+          c.included = true; c.goalHidden = false; c.label = "⚽ 골 (AI)";
+          if (isFinite(r.start) && isFinite(r.end) && r.end - r.start >= 2) {
+            // AI 편집점 + 앞뒤 1초 여유, 원래 후보 범위에서 크게 벗어나지 않게
+            c.start = clamp(r.start - 1, Math.max(0, c.aiFrom - 3), c.peak);
+            c.end = clamp(r.end + 1, Math.max(c.start + 2, c.peak), Math.min(dur || c.aiTo + 3, c.aiTo + 3));
+          }
+          if (r.goalTime != null && isFinite(r.goalTime)) c.peak = r.goalTime;
+        } else {
+          c.included = false; c.goalHidden = true; c.label = "🤖 골 아님";
+        }
+      } catch (e) {
+        res.failed++;
+        c.aiErr = e.code || "error";
+        if (e.code === "auth" || e.code === "billing") { res.fatal = e; stop.flag = true; }
+      } finally {
+        done++;
+        onProgress(done, pick.length);
+      }
+    };
+    while (next < pick.length && !stop.flag) {
+      const c = pick[next++];
+      c.aiFrom = Math.max(0, c.start - AI.pad);
+      c.aiTo = Math.min(dur || c.end + AI.pad, c.end + AI.pad);
+      const frames = await aiGrabFrames(file, c.aiFrom, c.aiTo);
+      const p = ask(c, frames);
+      inflight.push(p);
+      p.then(() => inflight.splice(inflight.indexOf(p), 1));
+      while (inflight.length >= AI.parallel) await Promise.race(inflight);
+    }
+    await Promise.all(inflight);
+    // 중간에 멈춰서(키 오류 등) 묻지 못한 후보는 '확인 못 함'으로 표시 → 소리·골대 기준으로 판단
+    pick.forEach((c) => { if (!c.ai && !c.aiErr) { c.aiErr = "skipped"; res.failed++; } });
+    return res;
+  }
+
   // 골 위주 모드: 골이 난 것 같은 장면만 남기고, 나머지는 체크를 끄고 목록에서 숨긴다
   //  골 = 환호량(cheer) ≥ minCheer 이고 [① 제대로 된 환호 + 골대 박스 출렁임] 또는 [② 쿼터 최대 환호]
   //  영상 하나에서 maxPerFile 개까지만 (환호량이 큰 순)
@@ -3386,6 +3615,9 @@
     // 골대 박스가 없거나 토글이 꺼져 있으면 기존 오디오 단독 분석
     const roiOn = state.roi.on && state.roi.boxes.length > 0;
     const goalOn = state.goalMode && roiOn;
+    const aiOn = state.ai.on && !!state.ai.key;
+    const aiStop = { flag: false };
+    const aiStats = { asked: 0, goals: 0, failed: 0, fatal: null, files: 0 };
     state.showHidden = false;
     if (state.roi.on && !state.roi.boxes.length) {
       toast("골대 영역이 없어 소리만으로 찾을게요", true);
@@ -3418,7 +3650,8 @@
             setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 " +
               (stage === "extract" ? "오디오만 추출 중…" : "소리 분석 중…"));
           }, scanCtx);
-          audio = analyzeAudio(decoded.audio, state.sens);
+          // AI 확인을 쓰면 후보는 넉넉하게(민감) 잡고, 거르기는 AI 에게 맡긴다
+          audio = analyzeAudio(decoded.audio, aiOn ? "high" : state.sens);
           if (!audio) throw mp4Err("decode-failed");
           if (!f.duration && decoded.audio.duration) f.duration = decoded.audio.duration;
           if (decoded.stats && decoded.stats.kept < 1) {
@@ -3470,9 +3703,24 @@
             included: true, manual: false
           });
         });
-        if (state.goalMode) applyGoalMode(fileClips, !!(goalOn && motion));
-        // 같은 쿼터에서 겹치는 클립은 합치거나 잘라서, 합친 영상에 같은 장면이 두 번 나오지 않게
-        resolveOverlaps(fileClips).forEach((c) => autoClips.push(c));
+        if (aiOn && !aiStop.flag && fileClips.length) {
+          // 겹치는 후보를 먼저 합쳐 같은 장면을 두 번 묻지 않는다 → AI 확인 → 편집점이 바뀌었으니 다시 정리
+          const merged = resolveOverlaps(fileClips);
+          const r = await aiReview(f, merged, dur, (k, n) => {
+            setScanProgress((i + 0.5 + 0.5 * k / Math.max(1, n)) / N,
+              (i + 1) + "/" + N + " 쿼터 🤖 AI 골 확인 중… " + k + "/" + n);
+          }, aiStop);
+          aiStats.asked += r.asked; aiStats.goals += r.goals; aiStats.failed += r.failed; aiStats.files++;
+          if (r.fatal) aiStats.fatal = r.fatal;
+          // AI 가 판단하지 못한 후보는 소리·골대 기준(골 위주)으로 남길지 정한다
+          const undecided = merged.filter((c) => c.aiErr);
+          if (undecided.length && state.goalMode) applyGoalMode(undecided, !!(goalOn && motion));
+          resolveOverlaps(merged).forEach((c) => autoClips.push(c));
+        } else {
+          if (state.goalMode) applyGoalMode(fileClips, !!(goalOn && motion));
+          // 같은 쿼터에서 겹치는 클립은 합치거나 잘라서, 합친 영상에 같은 장면이 두 번 나오지 않게
+          resolveOverlaps(fileClips).forEach((c) => autoClips.push(c));
+        }
 
         setScanProgress((i + 1) / N, (i + 1) + "/" + N + " 쿼터 분석 완료");
         audio = null;
@@ -3523,19 +3771,19 @@
       }
       el.scanHint.innerHTML = note;
       const goalN = autoClips.filter((c) => c.included).length;
-      toast(state.goalMode ? "⚽ 골 같은 장면 " + goalN + "개를 찾았어요!"
+      toast((aiOn || state.goalMode) ? "⚽ 골 같은 장면 " + goalN + "개를 찾았어요!"
         : autoClips.length + "개의 하이라이트 후보를 찾았어요!");
     }
 
     // 분석이 끝나면 후보 단계로 자동 이동 — 탭으로 언제든 되돌아올 수 있다
     state.scanned = true;
-    buildCandNote(autoClips, failures, motionFails, roiOn, partials, goalOn);
+    buildCandNote(autoClips, failures, motionFails, roiOn, partials, goalOn, aiOn ? aiStats : null);
     updateTabs();
     setStep(3);
   }
 
   // 3단계 첫 줄에 남기는 분석 요약
-  function buildCandNote(autoClips, failures, motionFails, roiOn, partials, goalOn) {
+  function buildCandNote(autoClips, failures, motionFails, roiOn, partials, goalOn, aiStats) {
     const cnt = (b) => autoClips.filter((c) => c.basis === b).length;
     let html = "";
     if (failures.length && !autoClips.length) {
@@ -3558,6 +3806,17 @@
         if (!roiOn) html += "<br />지금은 환호 길이만으로 골을 골랐어요 · <b>2. 분석</b>에서 골대 박스를 켜면 더 정확해요.";
       }
       if (roiOn && motionFails.length) html += "<br />골대 움직임을 읽지 못한 영상: " + motionFails.join(", ");
+    }
+    if (aiStats) {
+      const keep = autoClips.filter((c) => c.included).length;
+      let a = "🤖 <b>AI가 후보 " + aiStats.asked + "개를 확인</b>해 골 <b>" + aiStats.goals + "개</b>를 골랐어요";
+      if (aiStats.failed) a += " · 확인 못 한 " + aiStats.failed + "개는 소리·골대 기준으로 판단(" + keep + "개 담김)";
+      if (aiStats.fatal) {
+        a = "⚠ <b>AI 확인을 멈췄어요</b> — " + (aiStats.fatal.code === "auth"
+          ? "API 키가 맞지 않거나 권한이 없어요. 2. 분석에서 키를 확인해 주세요."
+          : "API 크레딧(잔액)을 확인해 주세요.") + " 나머지는 소리·골대 기준으로 골랐어요.";
+      }
+      html = a + (html ? "<br />" + html : "");
     }
     if (partials && partials.length) {
       html += (html ? "<br />" : "") + "⚠ <b>파일 끝부분이 잘려 있어</b> 앞부분만 분석했어요: " + partials.join(", ") +
@@ -3648,6 +3907,8 @@
               '<button class="mini" type="button" data-act="edit" aria-label="이 후보 편집">✂️ 편집</button>' +
             "</span>" +
           "</div>" +
+          (c.ai && c.ai.reason ? '<div class="ai-why">🤖 ' + escapeHtml(c.ai.reason) +
+            ' <b>(' + Math.round(c.ai.confidence * 100) + '%)</b></div>' : "") +
           '<div class="inline-slot player-slot" hidden></div>';
         ul.appendChild(li);
       });
@@ -4058,6 +4319,34 @@
       toast("골 위주로 잡으려면 골대 박스를 켜고 골대 위치에 맞춰 주세요");
     }
   });
+  // AI 골 확인 설정 — 키는 이 기기 localStorage 에만
+  try {
+    const a = JSON.parse(localStorage.getItem(AI_KEY) || "null");
+    if (a) {
+      state.ai.on = !!a.on;
+      state.ai.key = typeof a.key === "string" ? a.key : "";
+      if (AI_MODELS.indexOf(a.model) >= 0) state.ai.model = a.model;
+    }
+  } catch (e) {}
+  const saveAi = () => {
+    try { localStorage.setItem(AI_KEY, JSON.stringify(state.ai)); } catch (e) {}
+  };
+  el.aiToggle.checked = state.ai.on;
+  el.aiBody.hidden = !state.ai.on;
+  el.aiKey.value = state.ai.key;
+  el.aiModel.value = state.ai.model;
+  el.aiToggle.addEventListener("change", () => {
+    state.ai.on = el.aiToggle.checked;
+    el.aiBody.hidden = !state.ai.on;
+    saveAi();
+    refreshScanBtn();
+  });
+  el.aiKey.addEventListener("input", () => { state.ai.key = el.aiKey.value.trim(); saveAi(); refreshScanBtn(); });
+  el.aiModel.addEventListener("change", () => { state.ai.model = el.aiModel.value; saveAi(); });
+  el.aiForget.addEventListener("click", () => {
+    state.ai.key = ""; el.aiKey.value = ""; saveAi(); refreshScanBtn();
+    toast("API 키를 이 기기에서 지웠어요");
+  });
   el.roiToggle.checked = state.roi.on;
   el.roiBody.hidden = !state.roi.on;
   buildEditLabels();
@@ -4091,6 +4380,7 @@
     buildCandidates: buildCandidates,
     resolveOverlaps: resolveOverlaps,
     exportSegments: exportSegments,
+    AI: AI,
     drawRoi: drawRoiFrame,
     resizeRoi: resizeRoi,
     setRoiSize: setRoiSize,

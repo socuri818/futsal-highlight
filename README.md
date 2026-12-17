@@ -75,6 +75,21 @@
 
 ## 동작 방식
 
+- **🤖 AI로 골 확인 (Claude, 2026-12-17)** — “골이 아닌 장면이 너무 많이 섞여 들어와 · 골인 장면이 빠지는 경우도 다수”.
+  소리·골대 움직임만으로는 골과 그냥 환호를 가를 수 없어 기준값을 올리면 골이 빠지고 내리면 잡음이 늘어납니다.
+  그래서 2단계에서 켜면 **후보는 넉넉하게(민감 기준)** 잡고, 겹치는 후보를 합친 뒤 후보마다 구간(앞뒤 4초 더)에서
+  **사진 8~18장(768px JPEG, 약 1.5초 간격)**을 뽑아 각 사진 앞에 `t=…s` 시각을 붙여 Claude 에게 보냅니다.
+  답은 JSON `{goal, confidence, goal_time, start, end, reason}` — 골이고 확신 0.5 이상이면 `⚽ 골 (AI)`로 담고
+  편집점을 **공격 시작 − 1초 ~ 세리머니 끝 + 1초**로 바꿉니다(원래 구간에서 크게 벗어나지 않게 제한).
+  골이 아니면 `🤖 골 아님`으로 숨기고, 카드에 Claude 가 쓴 이유와 확신(%)을 보여 줍니다.
+  - 브라우저에서 바로 `https://api.anthropic.com/v1/messages`를 부릅니다(`anthropic-dangerous-direct-browser-access: true`).
+    **키는 그 기기 localStorage(`fhc_ai_v1`)에만** 저장되고 `키 지우기`로 지웁니다. 모델은 Sonnet 5.5(기본)·Haiku 5.5·Opus 5.5.
+  - 영상 하나에서 최대 40개(환호량 순)까지만 묻고, 동시에 3개씩 보냅니다. 429·5xx·네트워크 오류는 최대 3번 다시 시도.
+  - 키 오류(401/403)·잔액 부족이면 **AI 확인을 멈추고** 안내하며, 묻지 못한 후보는 소리·골대(골 위주) 기준으로 판단합니다.
+  - 비용(대략): 사진 1장 ≈ 364 visual tokens, 후보 1개 ≈ 6.5k 입력 토큰. Sonnet 5.5 기준 후보 1개에 몇 센트 수준.
+  - **실제 Claude 판정 품질은 아직 실제 경기 영상으로 확인하지 않았습니다**(이 작업 환경은 API 호출 불가).
+    `tests/ai_review_check.py`는 요청을 가로채 가짜 답을 주는 방식으로 앱 쪽 흐름만 확인합니다.
+
 - **오디오만 떼어내기(대용량)**: 소리 분석은 파일 전체가 아니라 **오디오 트랙만** 씁니다.
   `file.slice()`로 최상위 박스 헤더(8~16바이트)만 점프하며 `ftyp`·`moov`를 찾아 `moov`(수 MB)만 읽고,
   `mdia/hdlr == 'soun'` 트랙의 `stsc`·`stsz`·`stco`(`co64`)로 오디오 청크 위치만 골라 그 부분만 읽어
@@ -250,6 +265,9 @@ FHC_REAL=/workspace/attachments/<날짜>/<영상>.mp4 python3 tests/step_flow_re
 
 # 소리를 못 읽는 상황 재현 — 후보 0개 + 안내만 (움직임 단독 후보 없음)
 FHC_REAL=/workspace/tmp-fh/real120.mp4 python3 tests/motion_fallback_check.py
+
+# AI 골 확인: 가짜 Claude API로 요청 모양(헤더·모델·사진 768px JPEG·시각 표시)·판정 반영·429 재시도·401 대체·키 지우기
+python3 tests/ai_review_check.py
 
 # 골 위주 모드: 합성 영상(소리+골네트 / 소리만 중간 / 가장 큰 환호 / 골네트만)으로 담김·빼 둠·기본값 확인
 python3 tests/goal_mode_check.py
