@@ -5,8 +5,10 @@
   20~23초   카메라 앞을 사람이 잠깐 지나간다                                   = 경기 중
 확인
   1) breakShare: 65~95초 구간 ≥ 0.5, 15~35초 구간 < 0.5
-  2) applyGoalMode: 담겨 있던 두 후보 중 쉬는 시간 쪽만 '☕ 쉬는 시간'으로 빠지고, 경기 쪽은 그대로
+  2) applyGoalMode: 담겨 있던 두 후보 중 쉬는 시간 쪽만 isBreak(체크 해제)로 표시되고, 경기 쪽은 그대로
   3) 움직임 분석이 없으면 아무것도 빼지 않는다
+  4) FHC_BREAK_VIDEO(제보 영상)를 주면: 전체 분석 결과 목록(숨긴 후보 포함)에 1:09 이후 클립이 하나도 없다
+     — 쉬는 시간은 '☕' 같은 표시로 남기지 않고 아예 지운다 ("커피표시 같은걸로 냅둘필요 없어")
 FHC_BREAK_VIDEO=<경로> 를 주면 그 영상(사용자 제보)도 전체 분석해 클립 목록을 출력한다(판정 없이 참고용).
 
 사용:
@@ -81,14 +83,14 @@ async def main():
             const list2 = [mk(65, 95)];
             __fhc.applyGoalMode(list2, true, null);
             return { clear: m.turfClear, play: __fhc.breakShare(m, 15, 35), rest: __fhc.breakShare(m, 65, 95),
-                     clips: list.map(c => ({ s: c.start, inc: c.included, label: c.label })),
+                     clips: list.map(c => ({ s: c.start, inc: c.included, brk: !!c.isBreak })),
                      noMotion: list2.map(c => ({ inc: c.included, label: c.label })) };
         }""")
         res['synthetic'] = r
         if not (r['rest'] is not None and r['rest'] >= 0.5 and r['play'] is not None and r['play'] < 0.5):
             fails.append(f"가려진 비율이 기대와 다름 play={r['play']} rest={r['rest']}")
         c = {x['s']: x for x in r['clips']}
-        if not (c[15]['inc'] and not c[65]['inc'] and c[65]['label'] == '☕ 쉬는 시간'):
+        if not (c[15]['inc'] and not c[15]['brk'] and not c[65]['inc'] and c[65]['brk']):
             fails.append(f"쉬는 시간만 빠지지 않음 {r['clips']}")
         if not r['noMotion'][0]['inc']:
             fails.append(f"움직임 분석 없이 빠짐 {r['noMotion']}")
@@ -100,6 +102,10 @@ async def main():
             await pg.wait_for_function("__fhc.state.busy===false && __fhc.state.scanned===true", timeout=600000)
             res['extra'] = await pg.evaluate("""__fhc.state.clips.map(c => [+c.start.toFixed(1), +c.end.toFixed(1),
                 c.label, c.included, c.breakShare == null ? null : +c.breakShare.toFixed(2)])""")
+            res['extra_toggle'] = await pg.evaluate("document.getElementById('hiddenToggle').textContent")
+            late = [x for x in res['extra'] if x[1] > 75]
+            if late or any('☕' in x[2] for x in res['extra']):
+                fails.append(f"제보 영상에 쉬는 시간 클립이 남아 있음 {res['extra']}")
         if errors:
             fails.append(f"페이지 에러 {errors}")
         await b.close()

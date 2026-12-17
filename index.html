@@ -1003,7 +1003,8 @@
   // 쉬는 시간엔 사람들이 카메라 바로 앞에 서서 떠든다 → 소리는 길고 크게, 골대 박스도 움직여서 '골'로 잡혔다.
   // 경기 중엔 화면 아래쪽 대부분이 잔디(제보 영상 83~84%)인데, 쉬는 시간엔 카메라 앞 사람에 가려
   // 55~75%로 떨어진다. 그 영상에서 잔디가 잘 보일 때(80퍼센타일)를 기준으로, 클립 구간의 절반 이상이
-  // 기준의 90% 아래면 '☕ 쉬는 시간'으로 빼 둔다. 잠깐 지나가는 사람(몇 초)은 절반을 넘지 못한다.
+  // 기준의 90% 아래면 쉬는 시간으로 보고 후보에서 아예 지운다("쉬는 시간은 아예 대상에서 빼도 돼").
+  // 잠깐 지나가는 사람(몇 초)은 절반을 넘지 못한다.
   const BREAK = {
     lowerFrom: 0.45,     // 화면 세로 45% 아래만 본다 (하늘·펜스 제외)
     clearPct: 0.8,       // '잔디가 잘 보이는' 기준 = 잔디 비율의 80퍼센타일
@@ -3428,15 +3429,15 @@
         c.end = Math.max(c.end, Math.min(r.stop + 2, c.end + 20));
       });
     }
-    // 쉬는 시간(카메라 앞에 사람이 서서 떠드는 장면)은 골이어도 뺀다
+    // 쉬는 시간(카메라 앞에 사람이 서서 떠드는 장면)은 골이어도 후보에서 지운다 (isBreak → 호출한 쪽이 걸러 냄)
     if (motion && motion.turf) {
       list.forEach((c) => {
         const sh = breakShare(motion, c.start, c.end);
         c.breakShare = sh;
         if (sh != null && sh >= BREAK.share) {
+          c.isBreak = true;
           c.included = false;
           c.goalHidden = true;
-          c.label = "☕ 쉬는 시간";
         }
       });
     }
@@ -3632,8 +3633,8 @@
           });
         });
         if (state.goalMode) applyGoalMode(fileClips, !!(goalOn && motion), goalOn ? motion : null);
-        // 같은 쿼터에서 겹치는 클립은 합치거나 잘라서, 합친 영상에 같은 장면이 두 번 나오지 않게
-        resolveOverlaps(fileClips).forEach((c) => autoClips.push(c));
+        // 쉬는 시간은 목록에도 남기지 않는다 / 같은 쿼터에서 겹치는 클립은 합치거나 잘라서 반복을 막는다
+        resolveOverlaps(fileClips.filter((c) => !c.isBreak)).forEach((c) => autoClips.push(c));
 
         setScanProgress((i + 1) / N, (i + 1) + "/" + N + " 쿼터 분석 완료");
         audio = null;
