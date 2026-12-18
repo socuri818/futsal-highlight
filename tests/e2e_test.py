@@ -99,6 +99,11 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if vp['width'] < 600 else 1,
                                     is_mobile=vp['width'] < 600, has_touch=vp['width'] < 600)
     pg = await ctx.new_page()
+    # 웹폰트(Google Fonts)는 오프라인 테스트 환경에서 닿지 않는다 — 빈 CSS로 대신 응답해
+    # 네트워크 실패가 콘솔 에러로 잡히지 않게 한다(폰트가 없으면 시스템 글꼴로 대체됨)
+    await ctx.route("**://fonts.googleapis.com/**",
+                    lambda r: r.fulfill(status=200, content_type="text/css", body=""))
+    await ctx.route("**://fonts.gstatic.com/**", lambda r: r.fulfill(status=204, body=""))
     errors = []
     pg.on("console", lambda m: errors.append(["console:" + m.type, m.text]) if m.type in ("error",) else None)
     pg.on("pageerror", lambda e: errors.append(["pageerror", str(e)]))

@@ -12,9 +12,13 @@
 
 빌드 도구 없이 `index.html` 하나로 동작하며, 영상은 **기기 안에서만** 처리됩니다(업로드 없음).
 
-디자인은 **밝은 화이트 + 프레시 피클 그린**이 기본입니다 — 오프화이트 바탕(`#F6F8F7`), 흰 카드에 얇은 테두리와
-부드러운 그림자, 민트/코랄/앰버 파스텔 칩, 알약형 단계 탭. 오른쪽 위 🌙 버튼을 누르면 형광 없이 차분한
-소프트 슬레이트 다크 모드로 바뀌고, 고른 테마는 브라우저에 기억됩니다(`fhc_theme`).
+디자인은 **스포츠 중계 그래픽** 스타일입니다(2026-12-18 리뉴얼, “2번 스타일로 … 이걸로 적용”) — 진한 남색 바탕(`#0A0E13`)에
+오렌지레드(`#FF5A36`) 포인트 하나, TV 자막처럼 **사선으로 자른** 단계 탭·쿼터 태그·주요 버튼, 좁고 굵은 숫자 글꼴
+(Barlow Condensed)과 굵은 한글 제목(Black Han Sans, Google Fonts — 못 불러오면 시스템 글꼴). 3단계는 담은 장면 수를
+전광판처럼 크게 보여 주고, 후보 카드는 왼쪽 띠(담김 = 오렌지)·라벨 색 점·큰 시간 표시로 바뀌었습니다. 모바일에서는
+`다음` 버튼 줄이 화면 아래에 붙어 있습니다. 오른쪽 위 ☀️ 버튼으로 밝은 '주간 경기' 테마로 바꿀 수 있고, 고른 테마는
+브라우저에 기억됩니다(`fhc_theme2` — 예전 라이트 기본 시절의 `fhc_theme`는 더 읽지 않습니다).
+(변수 이름 `--green*`/`--mint*`는 예전 코드와 맞추려고 그대로 두었고, 값은 포인트 색입니다.)
 
 ![데스크톱](preview-desktop.png)
 
@@ -254,7 +258,7 @@
 
 ```bash
 python3 tests/make_test_videos.py            # FHC_OUT(기본 /tmp/futsal-test)에 피크 2개짜리 45초/40초 mp4 생성
-python3 tests/e2e_test.py > /tmp/result.json # 로컬 서버 + Playwright (390×844, 1280×800)
+python3 tests/e2e_test.py > /tmp/result.json # 로컬 서버 + Playwright (390×844, 1280×800) · Google Fonts 요청은 빈 응답으로 대신함
 FHC_VIEW=desktop python3 tests/e2e_test.py   # 한 화면만 돌릴 때 (mobile / both)
 python3 tests/summarize.py /tmp/result.json  # PASS/FAIL 요약 + ffprobe
 

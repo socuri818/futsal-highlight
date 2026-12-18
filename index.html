@@ -5,84 +5,44 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>풋살 하이라이트 커터</title>
 <meta name="description" content="쿼터별 경기 영상에서 환호·휘슬 소리 피크를 찾아 골·선방 장면을 골라 한 편의 하이라이트로 합쳐 주는 웹앱" />
-<meta name="theme-color" content="#F6F8F7" />
+<meta name="theme-color" content="#0A0E13" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Black+Han+Sans&display=swap" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="mobile-web-app-capable" content="yes" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2334D399'/%3E%3Cstop offset='1' stop-color='%23059669'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='17' fill='url(%23g)'/%3E%3Ccircle cx='32' cy='32' r='13' fill='none' stroke='%23ffffff' stroke-width='3'/%3E%3Cpath d='M32 21v22M21 32h22' stroke='%23ffffff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
 <style>
+  /* 2026-12-18 중계 그래픽 리뉴얼 — 진한 남색 바탕 + 오렌지레드 포인트 하나.
+     변수 이름(--green 등)은 예전 코드와 맞추려고 그대로 두고, 값만 새 팔레트로 바꿨다.
+     --green* = 포인트 색(오렌지레드), --mint* = 포인트의 옅은 바탕/테두리/글자 */
   :root {
-    /* ---------- 표면 (라이트가 기본) ---------- */
-    --bg: #F6F8F7;
-    --bg-2: #F1F5F3;
-    --surface: #FFFFFF;
-    --surface-2: #F7F9F8;
-    --surface-3: #EFF3F1;
-    --ink: #111827;
-    --ink-strong: #0F172A;
-    --muted: #6B7280;
-    --line: rgba(15, 23, 42, 0.07);
-    --line-strong: rgba(15, 23, 42, 0.12);
-    --bar-bg: rgba(246, 248, 247, 0.93);
+    /* ---------- 표면 (다크가 기본) ---------- */
+    --bg: #0A0E13;
+    --bg-2: #0D1218;
+    --surface: #121820;
+    --surface-2: #161E28;
+    --surface-3: #1C2430;
+    --ink: #E9EDF1;
+    --ink-strong: #FFFFFF;
+    --muted: #9AA6B4;
+    --line: rgba(255, 255, 255, 0.07);
+    --line-strong: #263140;
+    --bar-bg: rgba(10, 14, 19, 0.94);
 
-    /* ---------- 포인트: 프레시 피클 그린 ---------- */
-    --green: #10B981;
-    --green-bright: #22C55E;
-    --green-soft: #34D399;
-    --green-deep: #047857;
-    --on-green: #FFFFFF;
-    --mint: #ECFDF5;
-    --mint-line: rgba(16, 185, 129, 0.22);
-    --mint-ink: #047857;
+    /* ---------- 포인트: 중계 오렌지레드 ---------- */
+    --green: #FF5A36;
+    --green-bright: #FF7A5C;
+    --green-soft: #FF8A6E;
+    --green-deep: #FF9B82;
+    --on-green: #0A0E13;
+    --mint: rgba(255, 90, 54, 0.12);
+    --mint-line: rgba(255, 90, 54, 0.38);
+    --mint-ink: #FFA58F;
 
-    /* ---------- 파스텔 칩 ---------- */
-    --slate-chip: #F1F5F9;
-    --slate-ink: #475569;
-    --rose-chip: #FFF1F2;
-    --rose-ink: #BE123C;
-    --amber-chip: #FFFBEB;
-    --amber-ink: #B45309;
-    --sky-chip: #EFF6FF;
-    --sky-ink: #1D4ED8;
-
-    /* ---------- 세그먼트 트랙 ---------- */
-    --track: #EEF2F1;
-    --track-on: #FFFFFF;
-    --track-on-ink: #047857;
-
-    --sky: #0EA5E9;
-    --red: #E11D48;
-    --shadow: 0 4px 18px rgba(15, 23, 42, 0.04);
-    --shadow-md: 0 16px 44px rgba(15, 23, 42, 0.12);
-    --shadow-green: 0 8px 22px rgba(16, 185, 129, 0.22);
-    --radius: 20px;
-    --radius-sm: 12px;
-    --radius-pill: 999px;
-  }
-  /* 다크는 사용자가 토글로 고를 때만 — 형광 대신 소프트 슬레이트 */
-  html[data-theme="dark"] {
-    --bg: #0E141B;
-    --bg-2: #111925;
-    --surface: #151E28;
-    --surface-2: #1A2431;
-    --surface-3: #1F2A38;
-    --ink: #E6EDF3;
-    --ink-strong: #F8FAFC;
-    --muted: #93A1B1;
-    --line: rgba(226, 232, 240, 0.09);
-    --line-strong: rgba(226, 232, 240, 0.16);
-    --bar-bg: rgba(14, 20, 27, 0.93);
-
-    --green: #34D399;
-    --green-bright: #4ADE80;
-    --green-soft: #6EE7B7;
-    --green-deep: #6EE7B7;
-    --on-green: #04231B;
-    --mint: rgba(16, 185, 129, 0.12);
-    --mint-line: rgba(52, 211, 153, 0.28);
-    --mint-ink: #6EE7B7;
-
-    --slate-chip: rgba(148, 163, 184, 0.14);
-    --slate-ink: #CBD5E1;
+    /* ---------- 칩 ---------- */
+    --slate-chip: rgba(148, 163, 184, 0.13);
+    --slate-ink: #C9D1DB;
     --rose-chip: rgba(244, 63, 94, 0.14);
     --rose-ink: #FDA4AF;
     --amber-chip: rgba(245, 158, 11, 0.14);
@@ -90,15 +50,63 @@
     --sky-chip: rgba(56, 189, 248, 0.14);
     --sky-ink: #7DD3FC;
 
-    --track: #131C26;
-    --track-on: #243040;
-    --track-on-ink: #6EE7B7;
+    /* ---------- 세그먼트 트랙 ---------- */
+    --track: #121820;
+    --track-on: #FF5A36;
+    --track-on-ink: #0A0E13;
 
     --sky: #38BDF8;
     --red: #FB7185;
-    --shadow: 0 4px 18px rgba(0, 0, 0, 0.26);
-    --shadow-md: 0 18px 44px rgba(0, 0, 0, 0.46);
-    --shadow-green: 0 8px 22px rgba(16, 185, 129, 0.16);
+    --shadow: none;
+    --shadow-md: 0 18px 44px rgba(0, 0, 0, 0.5);
+    --shadow-green: none;
+    --radius: 6px;
+    --radius-sm: 6px;
+    --radius-pill: 999px;
+
+    --font-num: "Barlow Condensed", Pretendard, -apple-system, sans-serif;
+    --font-head: "Black Han Sans", Pretendard, -apple-system, sans-serif;
+    --cut: polygon(0 0, 100% 0, calc(100% - 12px) 100%, 0 100%);
+  }
+  /* 라이트(주간 경기)는 사용자가 🌙/☀️ 토글로 고를 때만 */
+  html[data-theme="light"] {
+    --bg: #F2F3F0;
+    --bg-2: #ECEEEA;
+    --surface: #FFFFFF;
+    --surface-2: #F6F7F5;
+    --surface-3: #E8EBE7;
+    --ink: #1A2028;
+    --ink-strong: #0A0E13;
+    --muted: #5B6573;
+    --line: rgba(10, 14, 19, 0.08);
+    --line-strong: #D3D8DE;
+    --bar-bg: rgba(242, 243, 240, 0.94);
+
+    --green: #E8431F;
+    --green-bright: #F0583A;
+    --green-soft: #F07A5F;
+    --green-deep: #B7300F;
+    --on-green: #0A0E13;
+    --mint: rgba(232, 67, 31, 0.08);
+    --mint-line: rgba(232, 67, 31, 0.32);
+    --mint-ink: #A62C0E;
+
+    --slate-chip: #EEF1F4;
+    --slate-ink: #3F4A57;
+    --rose-chip: #FFF1F2;
+    --rose-ink: #BE123C;
+    --amber-chip: #FFFBEB;
+    --amber-ink: #B45309;
+    --sky-chip: #EFF6FF;
+    --sky-ink: #1D4ED8;
+
+    --track: #FFFFFF;
+    --track-on: #E8431F;
+    --track-on-ink: #0A0E13;
+
+    --sky: #0284C7;
+    --red: #E11D48;
+    --shadow-md: 0 16px 44px rgba(15, 23, 42, 0.14);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; }
@@ -112,16 +120,6 @@
     -webkit-font-smoothing: antialiased;
     overflow-x: hidden;
   }
-  /* 부드러운 파스텔 광원 — 코트 라인 대신 아주 옅게 */
-  body::before {
-    content: "";
-    position: fixed; inset: 0; z-index: 0; pointer-events: none;
-    background:
-      radial-gradient(780px 380px at 6% -12%, rgba(16, 185, 129, 0.10), transparent 62%),
-      radial-gradient(700px 340px at 102% -8%, rgba(56, 189, 248, 0.08), transparent 64%),
-      radial-gradient(520px 320px at 50% 112%, rgba(251, 191, 36, 0.05), transparent 62%);
-  }
-  html[data-theme="dark"] body::before { opacity: 0.65; }
   .wrap {
     position: relative; z-index: 1;
     max-width: 1040px; margin: 0 auto;
@@ -622,20 +620,157 @@
   button:focus-visible, .mini:focus-visible, .tab:focus-visible, .dropzone:focus-visible, .lab-btn:focus-visible, .seg button:focus-visible {
     outline: 2px solid var(--green); outline-offset: 2px;
   }
+  /* =========================================================
+   * 중계 그래픽 스킨 (2026-12-18, “2번 스타일로 … 이걸로 적용”)
+   * 사선으로 자른 태그·탭·주요 버튼, 좁고 굵은 숫자, 각진 카드
+   * =======================================================*/
+  body { background: var(--bg); }
+  .brand h1 { font-family: var(--font-head); font-weight: 400; font-size: 21px; letter-spacing: 0; gap: 10px; }
+  .crest {
+    width: auto; height: auto; border-radius: 0; box-shadow: none;
+    background: var(--green); color: var(--on-green);
+    font-family: var(--font-num); font-weight: 800; font-size: 15px; letter-spacing: .06em; line-height: 1;
+    padding: 6px 16px 6px 9px; clip-path: polygon(0 0, 100% 0, 84% 100%, 0 100%);
+    display: inline-block;
+  }
+  .brand p { font-size: 12px; margin-top: 4px; }
+  .icon-btn { width: 44px; height: 44px; border-radius: 10px; background: var(--surface); }
+  .icon-btn:hover { background: var(--surface-2); border-color: var(--line-strong); }
+
+  .stepbar { border-bottom: 0; }
+  .tabs { background: transparent; border-radius: 0; padding: 0; gap: 4px; max-width: 640px; }
+  .tab {
+    border-radius: 0; align-items: flex-start; padding: 7px 10px 7px 11px; gap: 0;
+    background: var(--surface); color: var(--muted);
+    clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%);
+  }
+  .tab:first-child { clip-path: polygon(0 0, 100% 0, calc(100% - 8px) 100%, 0 100%); }
+  .tab:last-child { clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%); }
+  .tab .tn { font-family: var(--font-num); font-weight: 700; font-size: 13px; line-height: 1.1; }
+  .tab .tl { font-size: 12.5px; font-weight: 600; }
+  .tab .tb { color: inherit; opacity: .8; font-size: 11px; }
+  .tab.on { background: var(--green); color: var(--on-green); box-shadow: none; }
+  .tab.on .tn { font-weight: 800; }
+  .tab.on .tl { font-weight: 700; }
+  .tab.on .tb { color: var(--on-green); opacity: .8; }
+  .tab.done:not(.on), .tab.done:not(.on) .tb { color: var(--ink); }
+  .tab:hover:not(.on) { color: var(--ink); background: var(--surface-2); }
+
+  .card { border-radius: var(--radius); box-shadow: none; }
+  .step-head h2 { font-family: var(--font-head); font-weight: 400; font-size: 20px; letter-spacing: 0; }
+  .step-no {
+    width: auto; min-width: 30px; height: 24px; border-radius: 0; border: 0; padding: 0 12px 0 7px;
+    background: var(--green); color: var(--on-green);
+    font-family: var(--font-num); font-weight: 800; font-size: 15px;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 7px) 100%, 0 100%);
+  }
+  .step-head .step-meta { border-radius: 4px; font-family: var(--font-num); font-size: 13px; letter-spacing: .03em; }
+
+  .btn { border-radius: 4px; }
+  .btn.primary {
+    min-height: 54px; border-radius: 0; background-image: none;
+    font-family: var(--font-head); font-weight: 400; font-size: 18px; letter-spacing: 0;
+    clip-path: var(--cut);
+  }
+  .btn.primary:disabled { opacity: 1; background: var(--surface-3); color: var(--muted); }
+  .btn.secondary { background: var(--surface); border-color: var(--line-strong); }
+  .btn.secondary:hover:not(:disabled) { background: var(--surface-2); color: var(--ink-strong); border-color: var(--line-strong); }
+  .mini, .clip-acts .mini, .toolrow .mini, .prow .mini.accent, .sheet-head .mini { border-radius: 4px; }
+  .mini:hover { background: var(--surface-2); color: var(--ink-strong); border-color: var(--line-strong); }
+
+  .seg { border-radius: 0; padding: 0; gap: 0; border: 1px solid var(--line-strong); background: var(--track); }
+  .seg button { border-radius: 0; padding: 12px 4px; font-size: 13.5px; color: var(--ink); font-weight: 500; }
+  .seg button.on { background: var(--green); color: var(--on-green); box-shadow: none; font-weight: 700;
+    clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); }
+  .field-lab { font-size: 12px; }
+  .stepper, .roi-size, .roi-empty, .roi-stage, .dropzone, .qitem, .cand-note, .sheet-card select, .lab-btn, .prow select { border-radius: var(--radius); }
+  .stepper .val, .roi-slider .val { font-family: var(--font-num); font-size: 17px; font-weight: 700; }
+  .roi-chip { border-radius: 4px; }
+  .roi-chip.on { background: var(--ink-strong); border-color: var(--ink-strong); color: var(--bg); }
+  .roi-slider input[type=range]::-webkit-slider-thumb { border-color: var(--ink-strong); }
+  .lab-btn.on { background: var(--mint); border-color: var(--green); color: var(--ink-strong); }
+
+  .dropzone { background: var(--surface-2); border-color: var(--mint-line); }
+  .dz-icon { border-radius: 0; background: var(--green); color: var(--on-green); border: 0; box-shadow: none;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 8px) 100%, 0 100%); }
+  .qbadge {
+    border-radius: 0; background: var(--green); color: var(--on-green);
+    /* Barlow의 Q는 작게 쓰면 0처럼 보여서 쿼터 태그만 본문 글꼴로 */
+    font-size: 13.5px; font-weight: 800; letter-spacing: 0; padding: 0 12px 0 8px;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 7px) 100%, 0 100%);
+  }
+  .qbadge.manual { background: var(--sky); color: #0A0E13; }
+  .qsub, .row-between b, .prog-lab b, .r-meta b, .ptime, .edit-meta { font-family: var(--font-num); font-size: 13px; letter-spacing: .02em; }
+  .row-between b, .prog-lab b, .r-meta b { font-size: 15px; }
+
+  /* 3단계 — 전광판 숫자 + 중계 자막 카드 */
+  .scoreline { display: flex; align-items: flex-end; gap: 12px; margin: 2px 0 12px; }
+  .sl-num { font-family: var(--font-num); font-weight: 800; font-size: 72px; line-height: .8; color: var(--ink-strong); font-variant-numeric: tabular-nums; }
+  .sl-txt { display: flex; flex-direction: column; padding-bottom: 2px; }
+  .sl-t { font-family: var(--font-head); font-size: 21px; line-height: 1.15; color: var(--ink-strong); }
+  .sl-d { font-size: 12.5px; color: var(--muted); }
+  .sl-d b { font-family: var(--font-num); font-size: 15px; color: var(--ink-strong); font-weight: 700; }
+  .clips { gap: 8px; }
+  .clip { border-radius: 0; border: 0; border-left: 4px solid var(--line-strong); background: var(--surface-2); padding: 0 12px 10px 0; }
+  .clip:hover { border-color: var(--line-strong); }
+  .clip.sel { border-left-color: var(--green); box-shadow: none; background: var(--surface-2); }
+  .clip.off { opacity: .6; }
+  .clip.plays { border-left-color: var(--green); box-shadow: inset 0 0 0 1px var(--mint-line); }
+  .clip-top { gap: 8px; min-height: 40px; }
+  .qbadge.sm { height: 26px; min-width: 0; font-size: 13.5px; padding: 0 12px 0 8px; border-radius: 0; align-self: flex-start; }
+  .lab-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+  .lab-chip { background: transparent; border: 0; padding: 0; font-size: 14.5px; font-weight: 700; color: var(--ink-strong); }
+  .clip-top .chk { margin-left: auto; margin-top: 8px; width: 32px; height: 32px; }
+  .chk .box { border-radius: 4px; border-width: 2px; background: transparent; }
+  .chk input:checked + .box { background: var(--ink-strong); border-color: var(--ink-strong); }
+  .chk input:checked + .box::after { color: var(--bg); font-size: 16px; }
+  .clip-line, .clip-bot { padding-left: 12px; }
+  .clip-line { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; }
+  .clip-time { font-family: var(--font-num); font-weight: 600; font-size: 24px; letter-spacing: .02em; line-height: 1.05; }
+  .clip-line .dur { font-family: var(--font-num); font-weight: 700; font-size: 16px; color: var(--muted); }
+  .clip-bot { margin-top: 6px; }
+  .basis { border-radius: 4px; }
+  .clip-acts .mini { height: 34px; padding: 0 12px; font-size: 12.5px; }
+  .clip .inline-slot { margin-left: 12px; }
+
+  .switch .track { border-radius: 4px; }
+  .switch .track::after { border-radius: 3px; }
+  .bar { border-radius: 0; background: var(--surface-3); }
+  .bar > i, .bar.slim > i, .strength > i { background: var(--green); border-radius: 0; }
+  .pbadge {
+    background: rgba(10, 14, 19, 0.6); color: #FFFFFF; border: 0;
+    padding: 5px 12px; font-size: 12px;
+  }
+  .player-wrap, .result video { border-radius: 4px; }
+  .sheet-card { border-radius: 10px 10px 0 0; }
+  @media (min-width: 640px) { .sheet-card { border-radius: 10px; } }
+  .sheet-head h2 { font-family: var(--font-head); font-weight: 400; font-size: 19px; letter-spacing: 0; }
+  .toast { border-radius: 6px; }
+
+  /* 사선으로 자른 요소는 바깥 outline이 잘리므로 안쪽 테두리로 포커스를 보인다 */
+  .tab:focus-visible, .btn.primary:focus-visible, .seg button:focus-visible, .crest:focus-visible {
+    outline: none; box-shadow: inset 0 0 0 3px var(--ink-strong);
+  }
+  .tab.on:focus-visible, .btn.primary:focus-visible, .seg button.on:focus-visible { box-shadow: inset 0 0 0 3px var(--on-green); }
+
+  /* 모바일: 다음 단계 버튼을 화면 아래에 붙인다 */
+  @media (max-width: 639px) {
+    .toast { bottom: calc(92px + env(safe-area-inset-bottom)); }
+    .navrow:has(.btn.primary) {
+      position: sticky; bottom: 0; z-index: 30;
+      margin: 0 -14px; padding: 18px 14px calc(14px + env(safe-area-inset-bottom));
+      background: linear-gradient(180deg, transparent 0, var(--bg) 18px);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header class="top">
-    <div class="crest" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-        <circle cx="12" cy="12" r="8.2"></circle>
-        <path d="M12 3.8v16.4M3.8 12h16.4"></path>
-      </svg>
-    </div>
     <div class="brand">
-      <h1>풋살 <em>하이라이트</em> 커터</h1>
+      <h1><span class="crest">FUTSAL</span><span class="sr-only">풋살 </span>하이라이트 커터</h1>
       <p>쿼터 영상 → 소리 피크 → 한 편의 하이라이트</p>
     </div>
     <button class="icon-btn" id="themeBtn" type="button" aria-label="라이트/다크 전환" title="라이트/다크 전환">🌙</button>
@@ -644,16 +779,16 @@
   <nav class="stepbar" aria-label="단계 이동">
     <div class="tabs">
       <button class="tab on" type="button" data-go="1" aria-current="step">
-        <span class="tl">1. 영상</span><span class="tb" data-tab-badge="1"></span>
+        <span class="tn">01</span><span class="tl">영상</span><span class="tb" data-tab-badge="1"></span>
       </button>
       <button class="tab" type="button" data-go="2">
-        <span class="tl">2. 분석</span><span class="tb" data-tab-badge="2"></span>
+        <span class="tn">02</span><span class="tl">분석</span><span class="tb" data-tab-badge="2"></span>
       </button>
       <button class="tab" type="button" data-go="3">
-        <span class="tl">3. 후보</span><span class="tb" data-tab-badge="3"></span>
+        <span class="tn">03</span><span class="tl">후보</span><span class="tb" data-tab-badge="3"></span>
       </button>
       <button class="tab" type="button" data-go="4">
-        <span class="tl">4. 합치기</span><span class="tb" data-tab-badge="4"></span>
+        <span class="tn">04</span><span class="tl">합치기</span><span class="tb" data-tab-badge="4"></span>
       </button>
     </div>
   </nav>
@@ -799,6 +934,10 @@
           <span class="step-no">3</span>
           <h2>하이라이트 후보</h2>
           <span class="step-meta" id="clipMeta">0개</span>
+        </div>
+        <div class="scoreline" id="scoreLine" hidden>
+          <b class="sl-num" id="selBig">0</b>
+          <span class="sl-txt"><span class="sl-t">담은 장면</span><span class="sl-d">총 <b id="selBigDur">0:00</b></span></span>
         </div>
         <div class="cand-note" id="candNote" hidden></div>
         <button class="ghost" id="hiddenToggle" type="button" hidden style="margin:6px 0 0"></button>
@@ -1107,6 +1246,7 @@
     editDelete: $("#editDelete"), editStartVal: $("#editStartVal"), editEndVal: $("#editEndVal"),
     editRange: $("#editRange"), editLen: $("#editLen"),
     clipArea: $("#clipArea"), clipMeta: $("#clipMeta"), clipSummary: $("#clipSummary"),
+    scoreLine: $("#scoreLine"), selBig: $("#selBig"), selBigDur: $("#selBigDur"),
     candNote: $("#candNote"), addClipBtn: $("#addClipBtn"),
     selCount: $("#selCount"), selDur: $("#selDur"), selAll: $("#selAll"), selNone: $("#selNone"),
     hiddenToggle: $("#hiddenToggle"),
@@ -1162,23 +1302,24 @@
    * =======================================================*/
   function applyTheme(mode) {
     const root = document.documentElement;
-    // 기본은 산뜻한 라이트. 다크는 사용자가 직접 고를 때만 켜진다
-    const dark = mode === "dark";
-    if (dark) root.setAttribute("data-theme", "dark");
-    else root.removeAttribute("data-theme");
+    // 2026-12-18 중계 그래픽 리뉴얼부터 기본은 다크. 라이트는 사용자가 직접 고를 때만 켜진다.
+    // 예전 키(fhc_theme)는 라이트 기본 시절 값이라 새 키(fhc_theme2)로 다시 시작한다.
+    const dark = mode !== "light";
+    if (dark) root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", "light");
     el.themeBtn.textContent = dark ? "☀️" : "🌙";
     el.themeBtn.title = dark ? "라이트 모드로 전환" : "다크 모드로 전환";
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", dark ? "#0E141B" : "#F6F8F7");
+    if (meta) meta.setAttribute("content", dark ? "#0A0E13" : "#F2F3F0");
   }
   let themeMode = null;
-  try { themeMode = localStorage.getItem("fhc_theme"); } catch (e) {}
+  try { themeMode = localStorage.getItem("fhc_theme2"); } catch (e) {}
   applyTheme(themeMode);
   el.themeBtn.addEventListener("click", () => {
     const root = document.documentElement;
-    const isDark = root.getAttribute("data-theme") === "dark";
+    const isDark = root.getAttribute("data-theme") !== "light";
     themeMode = isDark ? "light" : "dark";
-    try { localStorage.setItem("fhc_theme", themeMode); } catch (e) {}
+    try { localStorage.setItem("fhc_theme2", themeMode); } catch (e) {}
     applyTheme(themeMode);
   });
 
@@ -3800,6 +3941,8 @@
    * 3) 후보 목록
    * =======================================================*/
   const BASIS_TXT = { audio: "🔊 환호", both: "🥅 골대+소리" };
+  // 후보 카드 라벨 앞 색 점 — 합친 영상 배지(BADGE_COLORS)와 같은 색
+  const LABEL_DOT = { "골": "#4ADE80", "선방": "#38BDF8", "나이스": "#FBBF24", "하이라이트": "#FB923C" };
   function basisChip(c) {
     if (!c.basis || !BASIS_TXT[c.basis]) return "";
     const cls = c.basis === "both" ? "b-both" : "b-audio";
@@ -3824,6 +3967,7 @@
     const n = shown.length;
     el.clipMeta.textContent = n + "개";
     el.clipSummary.hidden = n === 0;
+    el.scoreLine.hidden = n === 0;
     el.clipArea.innerHTML = "";
 
     if (!n) {
@@ -3837,19 +3981,22 @@
         li.className = "clip" + (c.included ? " sel" : " off");
         li.dataset.cid = c.id;
         const q = orderOf(c.fileId);
+        const dot = LABEL_DOT[c.label.replace(/^[^\s]+\s/, "").trim()] || "#9AA6B4";
         li.innerHTML =
           '<div class="clip-top">' +
+            '<span class="qbadge sm">' + q + "Q</span>" +
+            '<span class="lab-dot" style="background:' + dot + '"></span>' +
+            '<span class="lab-chip">' + c.label + "</span>" +
+            (c.manual ? '<span class="man">수동</span>' : "") +
             '<label class="chk"><input type="checkbox" data-act="inc"' + (c.included ? " checked" : "") +
               ' aria-label="이 클립 포함"><span class="box"></span></label>' +
-            '<span class="qbadge sm">' + q + "Q</span>" +
-            '<span class="clip-time">' + fmtTime(c.start) + " → " + fmtTime(c.end) + "</span>" +
+          "</div>" +
+          '<div class="clip-line">' +
+            '<span class="clip-time">' + fmtTime(c.start) + " – " + fmtTime(c.end) + "</span>" +
             '<span class="dur">' + fmtDur(c.end - c.start) + "</span>" +
           "</div>" +
           '<div class="clip-bot">' +
-            '<span class="chips">' + basisChip(c) +
-              '<span class="lab-chip">' + c.label + "</span>" +
-              (c.manual ? '<span class="man">수동</span>' : "") +
-            "</span>" +
+            '<span class="chips">' + basisChip(c) + "</span>" +
             '<span class="clip-acts">' +
               '<button class="mini" type="button" data-act="play" aria-label="이 후보 재생">▶ 재생</button>' +
               '<button class="mini" type="button" data-act="edit" aria-label="이 후보 편집">✂️ 편집</button>' +
@@ -3880,6 +4027,8 @@
     const total = exportSegments(ordered).reduce((s, g) => s + (g.end - g.start), 0);
     el.selCount.textContent = sel.length;
     el.selDur.textContent = fmtDur(total);
+    el.selBig.textContent = sel.length;
+    el.selBigDur.textContent = fmtTime(total);
     el.expSel.textContent = sel.length;
     el.expDur.textContent = fmtTime(total);
     el.toStep4.textContent = "다음: " + sel.length + "개 합치기 →";
