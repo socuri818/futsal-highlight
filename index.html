@@ -843,7 +843,7 @@
         <div class="opt-row">
           <div class="opt-txt">
             <div class="t">쿼터 · 라벨 배지</div>
-            <div class="d">영상 왼쪽 위에 <b>2Q · ⚽ 골</b> 표시</div>
+            <div class="d">클립이 시작될 때 왼쪽 위에 <b>2Q · ⚽ 골</b>이 잠깐 떴다가 사라져요</div>
           </div>
           <label class="switch">
             <input type="checkbox" id="badgeToggle" checked />
@@ -3978,26 +3978,45 @@
       const w = Math.round(vw * scale), h = Math.round(vh * scale);
       ctx2d.drawImage(video, Math.round((canvas.width - w) / 2), Math.round((canvas.height - h) / 2), w, h);
     }
-    if (badge) {
-      const fs = Math.max(13, Math.round(canvas.height * 0.038));
-      ctx2d.font = "800 " + fs + "px Pretendard, -apple-system, sans-serif";
-      const pad = Math.round(fs * 0.55);
+    const a = badge ? badgeAlpha(badge.t) : 0;
+    if (a > 0.01) {
+      // 2026-12-18 배지 리뉴얼: 클립 시작에 부드럽게 나타났다가 몇 초 뒤 사라진다.
+      // 형광 테두리 대신 반투명 알약 + 라벨 색 점 + 흰 글씨.
+      const fs = Math.max(13, Math.round(canvas.height * 0.034));
+      ctx2d.save();
+      ctx2d.globalAlpha = a;
+      ctx2d.font = "700 " + fs + "px Pretendard, -apple-system, sans-serif";
+      const padX = Math.round(fs * 0.8), dot = Math.round(fs * 0.5), gap = Math.round(fs * 0.5);
       const tw = ctx2d.measureText(badge.text).width;
-      const bw = tw + pad * 2, bh = fs + pad * 1.2;
-      const bx = Math.round(canvas.width * 0.025), by = Math.round(canvas.height * 0.04);
-      ctx2d.fillStyle = "rgba(11,17,22,0.78)";
-      const r = Math.round(bh * 0.28);
+      const bh = Math.round(fs * 2);
+      const bw = padX + dot + gap + tw + padX;
+      const slide = Math.round((1 - a) * fs * 0.6);
+      const bx = Math.round(canvas.width * 0.03) - slide, by = Math.round(canvas.height * 0.045);
+      ctx2d.fillStyle = "rgba(10,14,18,0.55)";
       ctx2d.beginPath();
-      if (ctx2d.roundRect) ctx2d.roundRect(bx, by, bw, bh, r);
+      if (ctx2d.roundRect) ctx2d.roundRect(bx, by, bw, bh, bh / 2);
       else ctx2d.rect(bx, by, bw, bh);
       ctx2d.fill();
-      ctx2d.strokeStyle = badge.color;
-      ctx2d.lineWidth = Math.max(1, Math.round(fs * 0.08));
-      ctx2d.stroke();
       ctx2d.fillStyle = badge.color;
+      ctx2d.beginPath();
+      ctx2d.arc(bx + padX + dot / 2, by + bh / 2, dot / 2, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.fillStyle = "#FFFFFF";
       ctx2d.textBaseline = "middle";
-      ctx2d.fillText(badge.text, bx + pad, by + bh / 2 + 1);
+      ctx2d.fillText(badge.text, bx + padX + dot + gap, by + bh / 2 + 1);
+      ctx2d.restore();
     }
+  }
+
+  // 클립 안 재생 시간(초) → 배지 불투명도: 0.4초 페이드 인, 3초 유지, 0.6초 페이드 아웃
+  const BADGE_FADE_IN = 0.4, BADGE_HOLD = 3.0, BADGE_FADE_OUT = 0.6;
+  function badgeAlpha(t) {
+    if (!(t >= 0)) return 0;
+    const ease = (x) => x * x * (3 - 2 * x);
+    if (t < BADGE_FADE_IN) return ease(t / BADGE_FADE_IN);
+    const out = t - BADGE_FADE_IN - BADGE_HOLD;
+    if (out <= 0) return 1;
+    return out >= BADGE_FADE_OUT ? 0 : ease(1 - out / BADGE_FADE_OUT);
   }
 
   let lastBlobUrl = null, lastFileName = "";
@@ -4084,10 +4103,12 @@
     rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
     const stopped = new Promise((res) => { rec.onstop = res; });
 
-    let drawOn = true, rafId = 0, currentBadgeText = "", currentBadgeColor = "#4ADE80";
+    let drawOn = true, rafId = 0, currentBadgeText = "", currentBadgeColor = "#4ADE80", badgeFrom = NaN;
     const drawLoop = () => {
       if (!drawOn) return;
-      const badge = state.badge ? { text: currentBadgeText, color: currentBadgeColor } : null;
+      const badge = state.badge && currentBadgeText
+        ? { text: currentBadgeText, color: currentBadgeColor, t: (v.currentTime || 0) - badgeFrom }
+        : null;
       drawFrame(ctx2d, canvas, v, badge);
       rafId = requestAnimationFrame(drawLoop);
     };
@@ -4107,6 +4128,8 @@
       const f = fileById(c.fileId);
       if (!f) continue;
       const segDur = segEndT - segStartT;
+      const sameClip = i > 0 && segs[i - 1].clip === c;
+      badgeFrom = NaN; // 넘어가는(시크) 동안은 배지를 숨긴다
       currentBadgeText = orderOf(c.fileId) + "Q · " + c.label;
       currentBadgeColor = BADGE_COLORS[c.label.replace(/^[^\s]+\s/, "").trim()] || "#4ADE80";
       setExpProgress(done / totalDur, "클립 " + (i + 1) + "/" + segs.length + " 녹화 중…");
@@ -4118,6 +4141,8 @@
         await waitEvent(v, "loadedmetadata", 12000);
       }
       await seekTo(v, segStartT);
+      // 같은 클립이 이어지는 조각이면 배지를 다시 띄우지 않는다
+      badgeFrom = sameClip ? segStartT - 999 : segStartT;
 
       try { await v.play(); } catch (e) {}
       const segStart = Date.now();
