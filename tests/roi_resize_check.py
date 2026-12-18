@@ -1,4 +1,4 @@
-"""골대 박스 선택 칩 + `폭 −/＋` · `높이 −/＋` 버튼을 모바일(390×844)에서 점검한다.
+"""골대·센터 박스 선택 칩 + 폭·높이 슬라이더 + 박스 옮기기(화면 어디서나 끌기·탭으로 놓기)를 모바일(390×844)에서 점검한다.
 
 2026-12-16 사용자 피드백: "박스를 모션으로 조정하는게 힘드니까 +/- 버튼으로 늘리고 줄일수 있게".
 확인하는 것
@@ -141,9 +141,10 @@ async def main():
         await pg.click('.roi-head .switch')
         await wait_for(pg, "__fhc.state.roi.on===true && document.getElementById('roiCanvas').width>320")
 
-        # 박스가 없을 때는 칩·버튼이 숨어 있어야 한다
-        C['hidden_without_boxes'] = await pg.evaluate(
-            "document.getElementById('roiPick').hidden && document.getElementById('roiNudge').hidden")
+        # 박스가 없어도 칩(1번 골대·2번 골대·센터)은 보이고, 크기 슬라이더·지우기는 꺼져 있어야 한다 (2026-12-18)
+        C['empty_state_ok'] = await pg.evaluate(
+            "!document.getElementById('roiPick').hidden && document.getElementById('roiW').disabled"
+            " && document.getElementById('roiDel').disabled")
 
         # ---------- 좌우 자동 배치 ----------
         await click(pg, '#roiPreset')
@@ -157,8 +158,8 @@ async def main():
             " chips:[...document.querySelectorAll('#roiPick .roi-chip')].map(e=>({t:e.textContent.trim(),"
             " disabled:e.disabled, on:e.classList.contains('on'), pressed:e.getAttribute('aria-pressed')}))})")
         C['pick_row_shown'] = (out['pick_visible']['pick'] and out['pick_visible']['nudge']
-                               and len(out['pick_visible']['chips']) == 2
-                               and [c['t'] for c in out['pick_visible']['chips']] == ['1번 박스', '2번 박스']
+                               and len(out['pick_visible']['chips']) == 3
+                               and [c['t'] for c in out['pick_visible']['chips']] == ['1번 골대', '2번 골대', '센터']
                                and all(not c['disabled'] for c in out['pick_visible']['chips']))
         C['preset_selects_first'] = (out['pick_visible']['chips'][0]['on']
                                      and out['pick_visible']['chips'][0]['pressed'] == 'true'
@@ -247,10 +248,30 @@ async def main():
                            and out['edge_w'][0]['x'] >= 0
                            and out['edge_w'][0]['x'] + out['edge_w'][0]['w'] <= 1.0001)
 
-        # ---------- 칩 하나뿐이면 2번 칩은 비활성 ----------
+        # ---------- 박스가 하나뿐이면 2번 골대 칩은 '빈 슬롯' 표시, 고르면 슬라이더가 꺼진다 ----------
         out['single_box_chips'] = await pg.evaluate(
-            "[...document.querySelectorAll('#roiPick .roi-chip')].map(e=>[e.disabled, e.classList.contains('on')])")
-        C['second_chip_disabled'] = out['single_box_chips'][1][0] is True
+            "[...document.querySelectorAll('#roiPick .roi-chip')].map(e=>[e.disabled, e.classList.contains('empty')])")
+        await click(pg, '#roiPick [data-roi-box="1"]')
+        out['empty_slot_sliders'] = await pg.evaluate("document.getElementById('roiW').disabled")
+        C['second_slot_empty'] = (out['single_box_chips'][1] == [False, True] and out['empty_slot_sliders'] is True)
+        await click(pg, '#roiPick [data-roi-box="0"]')
+
+        # ---------- 아주 작은 박스도 멀리서 끌어 옮긴다 (2026-12-18 "박스가 작아지면서 옮기기가 불편해") ----------
+        await set_boxes([{'x': 0.30, 'y': 0.30, 'w': 0.04, 'h': 0.05}])
+        await click(pg, '#roiPick [data-roi-box="0"]')
+        await drag(pg, (0.70, 0.80), (0.60, 0.70))     # 박스에서 한참 떨어진 곳에서 시작
+        out['small_drag'] = await boxes(pg)
+        C['small_box_drag_ok'] = (len(out['small_drag']) == 1 and abs(out['small_drag'][0]['x'] - 0.20) < 0.01
+                                  and abs(out['small_drag'][0]['y'] - 0.20) < 0.01
+                                  and abs(out['small_drag'][0]['w'] - 0.04) < 0.001)
+        # 탭하면 선택한 박스의 가운데가 그 자리로 (센터 박스가 없는 곳)
+        x, y = await pt(pg, 0.5, 0.85)
+        await pg.mouse.click(x, y)
+        await pg.wait_for_timeout(200)
+        out['small_tap'] = await boxes(pg)
+        C['tap_place_ok'] = (len(out['small_tap']) == 1
+                             and abs(out['small_tap'][0]['x'] + 0.02 - 0.5) < 0.01
+                             and abs(out['small_tap'][0]['y'] + 0.025 - 0.85) < 0.01)
 
         # ---------- 모바일 배치: 폭·높이 슬라이더 두 줄, 가로 스크롤 없음 ----------
         out['layout'] = await pg.evaluate("""(() => {
@@ -294,7 +315,9 @@ async def main():
         b0b = (await boxes(pg))[0]
         out['slider_drag'] = {'before': b0, 'after': b0b,
                               'label': await pg.inner_text('#roiWVal')}
-        C['slider_drag_ok'] = (b0b['w'] > b0['w'] + 0.02 and abs(b0b['x']) < 0.001
+        # 화면 끝에 붙지 않은 박스는 가운데를 고정한 채 커진다
+        C['slider_drag_ok'] = (b0b['w'] > b0['w'] + 0.02
+                               and abs((b0b['x'] + b0b['w'] / 2) - (b0['x'] + b0['w'] / 2)) < 0.006
                                and out['slider_drag']['label'] == str(round(b0b['w'] * 100)) + '%')
         # 원래 폭으로 되돌린다
         await pg.evaluate("(w)=>{const i=document.getElementById('roiW');i.value=String(w*100);"
@@ -303,17 +326,21 @@ async def main():
         C['labels'] = L['labels']
         out['layout_ok'] = C['layout_mobile']
 
-        # ---------- 새로 그리기 · 초기화 ----------
+        # ---------- 빈 곳을 끌어도 새 박스가 생기지 않는다 · 빈 슬롯은 탭으로 놓는다 · 초기화 ----------
+        n0 = len(await boxes(pg))
         await drag(pg, (0.34, 0.30), (0.52, 0.62))
-        out['after_new_draw'] = await boxes(pg)
-        C['new_draw_ok'] = (len(out['after_new_draw']) == 2
-                            and any(abs(b['x'] - 0.34) < 0.04 and abs(b['w'] - 0.18) < 0.04
-                                    for b in out['after_new_draw']))
+        out['after_empty_drag'] = await boxes(pg)
+        await click(pg, '#roiPick [data-roi-box="1"]')
+        x, y = await pt(pg, 0.30, 0.75)
+        await pg.mouse.click(x, y)
+        await pg.wait_for_timeout(200)
+        out['after_slot_place'] = await boxes(pg)
+        C['no_accidental_box'] = len(out['after_empty_drag']) == n0
+        C['slot_place_ok'] = (len(out['after_slot_place']) == n0 + 1
+                              and abs(out['after_slot_place'][-1]['x'] + out['after_slot_place'][-1]['w'] / 2 - 0.30) < 0.02)
         await click(pg, '#roiClear')
-        out['after_clear'] = {'boxes': await boxes(pg),
-                              'hidden': await pg.evaluate(
-                                  "document.getElementById('roiPick').hidden && document.getElementById('roiNudge').hidden")}
-        C['clear_ok'] = out['after_clear']['boxes'] == [] and out['after_clear']['hidden'] is True
+        out['after_clear'] = {'boxes': await boxes(pg), 'center': await pg.evaluate("__fhc.state.roi.center")}
+        C['clear_ok'] = out['after_clear']['boxes'] == [] and out['after_clear']['center'] is None
 
         out['errors'] = errors
 

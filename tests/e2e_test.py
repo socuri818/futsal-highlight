@@ -151,42 +151,68 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     await pg.click('[data-step="post+1"]')
     log['pre_post'] = [await pg.inner_text('#preVal'), await pg.inner_text('#postVal')]
 
-    # 골대 영역(ROI): 토글 ON → 드래그 2개 → × 삭제 → 자동 배치
+    # 골대·센터 박스 (2026-12-18 박스 옮기기 개선): 토글 ON → 칩으로 슬롯 고르고 탭해서 놓기 → 빈 곳에서 끌어 옮기기
+    #   → 다른 박스 탭하면 고르기 → '선택한 박스 지우기' → 자동 배치(골대 둘 + 센터)
     log['roi_off_label'] = (await pg.inner_text('#scanBtn')).strip()
     await pg.click('.roi-head .switch')
     log['roi_on'] = await wait_for(
         pg, "__fhc.state.roi.on===true && document.getElementById('roiCanvas').width>320 && !document.getElementById('roiStage').hidden")
     log['roi_canvas_size'] = await pg.evaluate(
         "(()=>{const c=document.getElementById('roiCanvas');return [c.width,c.height]})()")
-    await roi_drag(pg, (0.02, 0.24), (0.22, 0.90))
-    log['roi_drag1'] = await roi_boxes(pg)
-    await roi_drag(pg, (0.78, 0.24), (0.98, 0.90))
-    log['roi_drag2'] = await roi_boxes(pg)
-    log['roi_drag_ok'] = (len(log['roi_drag2']) == 2
-                          and abs(log['roi_drag2'][0]['x'] - 0.02) < 0.03
-                          and abs(log['roi_drag2'][1]['x'] - 0.78) < 0.03)
-    await pg.locator('#roiCanvas').scroll_into_view_if_needed()
-    await pg.wait_for_timeout(80)
-    cvw = log['roi_canvas_size']
-    bx = log['roi_drag2'][-1]
-    r0 = max(11, cvw[0] * 0.024)
-    hx = (bx['x'] + bx['w']) - (r0 + 4) / cvw[0]
-    hy = bx['y'] + (r0 + 4) / cvw[1]
-    px, py = await canvas_pt(pg, hx, hy)
-    await pg.mouse.click(px, py)
-    await pg.wait_for_timeout(250)
-    log['roi_after_delete'] = await roi_boxes(pg)
-    log['roi_delete_ok'] = len(log['roi_after_delete']) == 1
+
+    async def tap(nx, ny):
+        await pg.locator('#roiCanvas').scroll_into_view_if_needed()
+        await pg.wait_for_timeout(60)
+        x, y = await canvas_pt(pg, nx, ny)
+        await pg.mouse.click(x, y)
+        await pg.wait_for_timeout(150)
+
+    async def center_box():
+        return await pg.evaluate("__fhc.state.roi.center ? (({x,y,w,h})=>({x:+x.toFixed(3),y:+y.toFixed(3),w:+w.toFixed(3),h:+h.toFixed(3)}))(__fhc.state.roi.center) : null")
+
+    await pg.click('#roiPick [data-roi-box="0"]')
+    await tap(0.12, 0.57)                        # 1번 골대를 그 자리에
+    await pg.click('#roiPick [data-roi-box="1"]')
+    await tap(0.89, 0.57)                        # 2번 골대를 그 자리에
+    await pg.click('#roiPick [data-roi-box="2"]')
+    await tap(0.5, 0.5)                          # 센터
+    log['roi_placed'] = {'boxes': await roi_boxes(pg), 'center': await center_box()}
+    pb, pc = log['roi_placed']['boxes'], log['roi_placed']['center']
+    placed_ok = (len(pb) == 2 and abs(pb[0]['x'] + pb[0]['w'] / 2 - 0.12) < 0.02
+                 and abs(pb[1]['x'] + pb[1]['w'] / 2 - 0.89) < 0.02 and pc is not None
+                 and abs(pc['x'] + pc['w'] / 2 - 0.5) < 0.02 and abs(pc['y'] + pc['h'] / 2 - 0.5) < 0.02)
+
+    # 1번 골대를 고르고, 박스 밖 빈 곳(아래쪽)에서 끌어도 박스가 같은 만큼 따라온다
+    await pg.click('#roiPick [data-roi-box="0"]')
+    before = (await roi_boxes(pg))[0]
+    await roi_drag(pg, (0.5, 0.92), (0.55, 0.87))
+    after = await roi_boxes(pg)
+    log['roi_move'] = {'before': before, 'after': after[0], 'n': len(after)}
+    moved_ok = (len(after) == 2 and abs(after[0]['x'] - (before['x'] + 0.05)) < 0.01
+                and abs(after[0]['y'] - (before['y'] - 0.05)) < 0.01 and after[0]['w'] == before['w'])
+    # 2번 골대를 탭하면(끌지 않음) 2번이 선택되고 아무것도 움직이지 않는다
+    b1 = after[1]
+    await tap(b1['x'] + b1['w'] / 2, b1['y'] + b1['h'] / 2)
+    log['roi_tap_select'] = {'active': await pg.evaluate("__fhc.state.roi.active"), 'boxes': await roi_boxes(pg)}
+    select_ok = log['roi_tap_select']['active'] == 1 and log['roi_tap_select']['boxes'] == after
+    log['roi_drag_ok'] = placed_ok and moved_ok and select_ok
+
+    # 센터를 골라 '선택한 박스 지우기'
+    await pg.click('#roiPick [data-roi-box="2"]')
+    await pg.click('#roiDel')
+    await pg.wait_for_timeout(200)
+    log['roi_after_delete'] = {'boxes': await roi_boxes(pg), 'center': await center_box()}
+    log['roi_delete_ok'] = log['roi_after_delete']['center'] is None and len(log['roi_after_delete']['boxes']) == 2
     await pg.click('#roiPreset')
     await pg.wait_for_timeout(500)
-    log['roi_preset'] = await roi_boxes(pg)
-    log['roi_preset_ok'] = (len(log['roi_preset']) == 2
-                            and abs(log['roi_preset'][0]['x']) < 0.01
-                            and abs(log['roi_preset'][1]['x'] - 0.8) < 0.01)
+    log['roi_preset'] = {'boxes': await roi_boxes(pg), 'center': await center_box()}
+    rp = log['roi_preset']['boxes']
+    log['roi_preset_ok'] = (len(rp) == 2 and abs(rp[0]['x']) < 0.01 and abs(rp[1]['x'] - 0.8) < 0.01
+                            and log['roi_preset']['center'] is not None)
     log['roi_hint'] = await pg.inner_text('#roiHint')
     log['roi_on_label'] = (await pg.inner_text('#scanBtn')).strip()
 
-    # 박스 선택 칩 + 폭/높이 슬라이더 (2026-12-17 버튼 → 슬라이더) — 2번 박스를 골라 폭을 넓히고 높이를 줄인다
+    # 박스 선택 칩 + 폭/높이 슬라이더 (2026-12-17 버튼 → 슬라이더) — 2번 골대를 골라 폭을 넓히고 높이를 줄인다
     log['roi_pick'] = await pg.evaluate("""(() => {
         const chips = [...document.querySelectorAll('#roiPick .roi-chip')];
         return {shown: !document.getElementById('roiPick').hidden && !document.getElementById('roiNudge').hidden,
@@ -210,7 +236,7 @@ async def run_flow(browser, label, vp, shot_path, out_video):
     after_resize = await roi_boxes(pg)
     log['roi_resize'] = {'before': before_resize, 'after': after_resize}
     log['roi_resize_ok'] = (log['roi_pick']['shown']
-                            and log['roi_pick']['m'] == ['1번 박스', '2번 박스']
+                            and log['roi_pick']['m'] == ['1번 골대', '2번 골대', '센터']
                             and log['roi_pick']['nudge'] == ['roiW', 'roiH']
                             and log['roi_active_after_chip'] == 1
                             and abs(after_resize[1]['w'] - (before_resize[1]['w'] + 0.025)) < 0.003

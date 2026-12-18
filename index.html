@@ -323,6 +323,7 @@
   .roi-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
   .roi-chip[data-roi-box="0"] .dot { color: #10B981; }
   .roi-chip[data-roi-box="1"] .dot { color: #0EA5E9; }
+  .roi-chip[data-roi-box="2"] .dot { color: #F59E0B; }
   .roi-chip.on { color: var(--mint-ink); border-color: var(--green); background: var(--mint); }
   .roi-chip:disabled { opacity: .38; cursor: not-allowed; }
   /* 폭·높이 슬라이더 — ± 버튼을 여러 번 누르는 대신 좌우로 밀어서 맞춘다 (2026-12-17) */
@@ -728,7 +729,7 @@
           <div class="roi-head">
             <div class="opt-txt">
               <div class="t">🥅 골대 앞 움직임 함께 보기</div>
-              <div class="d">소리가 크게 터진 순간 골대 박스 안이 크게 출렁이면 <b>골대+소리</b>로 우선 잡아요. <b>골네트까지 포함해 박스를 그려 주세요</b></div>
+              <div class="d">소리가 크게 터진 순간 골대 박스 안이 크게 출렁이면 <b>골대+소리</b>로 우선 잡아요. <b>골대 박스는 골네트까지, 센터 박스는 센터 서클에 맞춰 주세요</b></div>
             </div>
             <label class="switch">
               <input type="checkbox" id="roiToggle" />
@@ -740,8 +741,9 @@
             <div class="roi-empty" id="roiEmpty">쿼터 영상을 먼저 등록하면 첫 프레임이 여기 보여요. 그 위에 골대와 골네트를 함께 손가락으로 칠하세요.</div>
             <div class="roi-stage" id="roiStage" hidden><canvas id="roiCanvas" aria-label="골대 영역 지정"></canvas></div>
             <div class="roi-pick" id="roiPick" hidden role="group" aria-label="크기를 조절할 박스 선택">
-              <button class="roi-chip" type="button" data-roi-box="0" aria-pressed="true"><span class="dot"></span>1번 박스</button>
-              <button class="roi-chip" type="button" data-roi-box="1" aria-pressed="false"><span class="dot"></span>2번 박스</button>
+              <button class="roi-chip" type="button" data-roi-box="0" aria-pressed="true"><span class="dot"></span>1번 골대</button>
+              <button class="roi-chip" type="button" data-roi-box="1" aria-pressed="false"><span class="dot"></span>2번 골대</button>
+              <button class="roi-chip" type="button" data-roi-box="2" aria-pressed="false"><span class="dot"></span>센터</button>
             </div>
             <div class="roi-size" id="roiNudge" hidden role="group" aria-label="선택한 박스 크기 조절">
               <label class="roi-slider">
@@ -754,9 +756,10 @@
                 <input type="range" id="roiH" data-roi-dim="h" min="4" max="80" step="0.5" value="68" aria-label="선택한 박스 높이" />
                 <b class="val" id="roiHVal">68%</b>
               </label>
+              <button class="ghost" id="roiDel" type="button" style="justify-self:start;margin:2px 0 0">선택한 박스 지우기</button>
             </div>
             <div class="roi-tools">
-              <button class="btn secondary small" id="roiPreset" type="button">🥅 좌우 골대 자동 배치</button>
+              <button class="btn secondary small" id="roiPreset" type="button">🥅 골대·센터 자동 배치</button>
               <button class="btn secondary small" id="roiClear" type="button">초기화</button>
             </div>
             <p class="hint" id="roiHint">첫 쿼터 영상 기준 · 박스 <b>0</b> / 2</p>
@@ -1008,8 +1011,10 @@
   const BREAK = {
     lowerFrom: 0.45,     // 화면 세로 45% 아래만 본다 (하늘·펜스 제외)
     clearPct: 0.8,       // '잔디가 잘 보이는' 기준 = 잔디 비율의 80퍼센타일
-    ratio: 0.9,          // 기준의 이 비율 아래면 '가려짐'
-    share: 0.5           // 클립의 이 비율 이상이 가려져 있으면 쉬는 시간
+    // 2026-12-18 조정: 0.9/0.5 는 샘플 첫 20초(카메라 앞 통행인, 0.88~0.90)를 쉬는 시간으로 잘못 봤다.
+    // 0.87 아래 비율 — 샘플 경기 장면 최대 0.06, 제보 영상 쉬는 시간 클립 0.40·1·1 → share 0.35 로 둘 다 맞춘다
+    ratio: 0.87,         // 기준의 이 비율 아래면 '가려짐'
+    share: 0.35          // 클립의 이 비율 이상이 가려져 있으면 쉬는 시간
   };
   // 골 뒤 멈춤 → 센터 재시작 (2026-12-17 "골이 발생하고나면 항상 센터에 공을 가져다놓고 시작을 해")
   // 골이 나면 공을 꺼내 센터로 가져가는 동안 경기가 멈췄다가, 킥오프로 다시 움직인다.
@@ -1026,7 +1031,11 @@
     minStop: 8,          // 멈춤이 이만큼(초) 이어져야 한다 — 킥인·짧은 멈춤과 구분
     resume: 0.85,        // 멈춤 뒤 이 비율 위로 올라오면 '재시작'
     from: 2, to: 60,     // 후보(환호) 뒤 이 범위(초) 안에서 멈춤이 시작돼야 한다
-    within: 60           // 멈춤이 시작되고 이 안(초)에 재시작해야 한다
+    within: 60,          // 멈춤이 시작되고 이 안(초)에 재시작해야 한다
+    // 센터 박스가 있으면: 재시작(킥오프)이 센터에서 시작됐는지도 본다 (2026-12-18 "센터서클을 잡아주는 것도 추가")
+    // 재시작 6초 전 ~ 4초 뒤 사이에 센터 박스 움직임 z가 kickZ 이상이어야 골 재시작으로 본다
+    kickBefore: 6, kickAfter: 4,
+    kickZ: 1.5
   };
   // 골대 영역(ROI) 움직임 분석 설정
   const MOTION = {
@@ -1068,7 +1077,7 @@
     step: 1,          // 현재 보이는 단계 (1~4)
     scanned: false,   // 한 번이라도 자동 분석을 끝냈는지
     // 골대 영역: 정규화(0~1) 좌표라 해상도·비율이 다른 쿼터 영상에도 공통 적용된다
-    roi: { on: false, boxes: [], active: 0 },
+    roi: { on: false, boxes: [], center: null, active: 0 },   // boxes = 골대(최대 2), center = 센터 서클
     goalMode: true,
     showHidden: false     // 3단계: 골 위주에서 뺀 후보도 보기
   };
@@ -1084,7 +1093,7 @@
     roiToggle: $("#roiToggle"), roiBody: $("#roiBody"), roiEmpty: $("#roiEmpty"),
     roiStage: $("#roiStage"), roiCanvas: $("#roiCanvas"), roiPreset: $("#roiPreset"),
     roiPick: $("#roiPick"), roiNudge: $("#roiNudge"), goalToggle: $("#goalToggle"),
-    roiW: $("#roiW"), roiH: $("#roiH"), roiWVal: $("#roiWVal"), roiHVal: $("#roiHVal"),
+    roiW: $("#roiW"), roiH: $("#roiH"), roiWVal: $("#roiWVal"), roiHVal: $("#roiHVal"), roiDel: $("#roiDel"),
     roiClear: $("#roiClear"), roiHint: $("#roiHint"),
     scanBtn: $("#scanBtn"), scanProg: $("#scanProg"), scanLab: $("#scanLab"),
     scanPct: $("#scanPct"), scanBar: $("#scanBar"), scanHint: $("#scanHint"),
@@ -1241,6 +1250,7 @@
         // 처음 쓰는 사람: 골 위주 모드가 동작하도록 좌우 골대 박스를 켜 둔다
         state.roi.on = true;
         state.roi.boxes = defaultRoiBoxes();
+        state.roi.center = defaultCenterBox();
         return;
       }
       const d = JSON.parse(raw) || {};
@@ -1249,8 +1259,22 @@
         id: ++state.seq, x: clamp(b.x, 0, 1), y: clamp(b.y, 0, 1),
         w: clamp(b.w, 0.01, 1), h: clamp(b.h, 0.01, 1), touched: Date.now()
       }));
+      const c = d.center;
+      state.roi.center = (c && roiBoxOk(c)) ? { id: ++state.seq, x: clamp(c.x, 0, 1), y: clamp(c.y, 0, 1),
+        w: clamp(c.w, 0.01, 1), h: clamp(c.h, 0.01, 1), touched: Date.now() } : null;
     } catch (e) {}
   }
+  function defaultCenterBox() {
+    return { id: ++state.seq, x: 0.42, y: 0.4, w: 0.16, h: 0.2, touched: Date.now() };
+  }
+  // 슬롯: 0·1 = 골대, 2 = 센터
+  function slotBox(i) { return i === 2 ? state.roi.center : (state.roi.boxes[i] || null); }
+  function setSlotBox(i, b) {
+    if (i === 2) state.roi.center = b;
+    else if (b) { if (i < state.roi.boxes.length) state.roi.boxes[i] = b; else state.roi.boxes.push(b); }
+    else state.roi.boxes.splice(i, 1);
+  }
+  function roiCount() { return state.roi.boxes.length + (state.roi.center ? 1 : 0); }
   function defaultRoiBoxes() {
     return [
       { id: ++state.seq, x: 0.0, y: 0.22, w: 0.2, h: 0.68, touched: Date.now() },
@@ -1261,7 +1285,9 @@
     try {
       localStorage.setItem(ROI_KEY, JSON.stringify({
         on: state.roi.on,
-        boxes: state.roi.boxes.map((b) => ({ x: +b.x.toFixed(4), y: +b.y.toFixed(4), w: +b.w.toFixed(4), h: +b.h.toFixed(4) }))
+        boxes: state.roi.boxes.map((b) => ({ x: +b.x.toFixed(4), y: +b.y.toFixed(4), w: +b.w.toFixed(4), h: +b.h.toFixed(4) })),
+        center: state.roi.center ? { x: +state.roi.center.x.toFixed(4), y: +state.roi.center.y.toFixed(4),
+          w: +state.roi.center.w.toFixed(4), h: +state.roi.center.h.toFixed(4) } : null
       }));
     } catch (e) {}
   }
@@ -1272,66 +1298,70 @@
   function refreshScanBtn() { if (!state.busy) el.scanBtn.textContent = scanBtnLabel(); }
 
   function updateRoiHint() {
-    const n = state.roi.boxes.length;
     const i = activeRoiIdx();
-    let html = "첫 쿼터 영상 기준 · 박스 <b>" + n + " / " + MAX_ROI +
-      "</b> · 박스를 끌면 옮기고, <b>×</b> 를 누르면 지워요";
-    if (i >= 0) {
-      const b = state.roi.boxes[i];
-      html += "<br /><b>" + (i + 1) + "번 박스</b> 선택 · 폭 <b>" + Math.round(b.w * 100) +
-        "%</b> · 높이 <b>" + Math.round(b.h * 100) + "%</b> · 아래 슬라이더를 좌우로 밀어 크기를 맞춰 보세요";
+    const b = slotBox(i);
+    const name = i === 2 ? "센터" : (i + 1) + "번 골대";
+    let html = "첫 쿼터 영상 기준 · 아래에서 박스를 고른 뒤 <b>화면 아무 데나 끌면</b> 따라 움직이고, " +
+      "<b>탭하면</b> 그 자리로 옮겨져요";
+    if (b) {
+      html += "<br /><b>" + name + "</b> 선택 · 폭 <b>" + Math.round(b.w * 100) +
+        "%</b> · 높이 <b>" + Math.round(b.h * 100) + "%</b>";
+    } else {
+      html += "<br /><b>" + name + "</b> 박스가 없어요 · 화면을 탭하면 그 자리에 놓여요";
     }
     el.roiHint.innerHTML = html;
-    el.roiClear.disabled = n === 0;
+    el.roiClear.disabled = roiCount() === 0;
     updateRoiPick();
   }
 
+
   // 지금 크기 조절 버튼이 향하는 박스 — 선택이 없거나 범위를 벗어나면 마지막 박스
   function activeRoiIdx() {
-    const n = state.roi.boxes.length;
-    if (!n) return -1;
     const i = Math.round(state.roi.active || 0);
-    return (i >= 0 && i < n) ? i : n - 1;
+    return (i >= 0 && i <= 2) ? i : 0;
   }
+
 
   // 박스 선택 칩 · 크기 버튼 상태를 화면에 반영
   function updateRoiPick() {
-    const n = state.roi.boxes.length;
     const act = activeRoiIdx();
-    el.roiPick.hidden = n === 0;
-    el.roiNudge.hidden = n === 0;
+    el.roiPick.hidden = false;
+    el.roiNudge.hidden = false;
     Array.prototype.forEach.call(el.roiPick.querySelectorAll("[data-roi-box]"), (btn) => {
       const i = Number(btn.dataset.roiBox);
-      const on = n > 0 && i === act;
-      btn.disabled = i >= n;
+      const on = i === act;
+      btn.disabled = false;
       btn.classList.toggle("on", on);
+      btn.classList.toggle("empty", !slotBox(i));
       btn.setAttribute("aria-pressed", on ? "true" : "false");
     });
     // 슬라이더는 선택한 박스의 현재 폭·높이를 따라간다
-    const b = state.roi.boxes[act];
+    const b = slotBox(act);
+    el.roiDel.disabled = !b;
     [["w", el.roiW, el.roiWVal], ["h", el.roiH, el.roiHVal]].forEach(([k, input, out]) => {
       input.disabled = !b;
-      if (!b) return;
+      if (!b) { out.textContent = "—"; return; }
       const pct = Math.round(b[k] * 1000) / 10;
       if (document.activeElement !== input || roiUi.sliding !== k) input.value = String(pct);
       out.textContent = (Math.round(pct)) + "%";
     });
   }
 
+
   function selectRoi(idx) {
-    const n = state.roi.boxes.length;
-    if (!n) return;
-    const i = clamp(Math.round(idx), 0, n - 1);
+    const i = clamp(Math.round(idx), 0, 2);
     state.roi.active = i;
-    if (state.roi.boxes[i]) state.roi.boxes[i].touched = Date.now();
+    const b = slotBox(i);
+    if (b) b.touched = Date.now();
     updateRoiHint();
     drawRoiFrame();
   }
 
+
   // 선택한 박스의 폭(w) · 높이(h)를 중심 기준으로 한 단계 키우거나 줄인다.
   // 화면 끝에 붙어 있는 박스는 그 끝을 고정하고 안쪽으로 자란다(오른쪽 골대가 왼쪽으로 넓어짐).
   function resizeRoi(dim, dir) {
-    const b = state.roi.boxes[activeRoiIdx()];
+    const b = slotBox(activeRoiIdx());
     if (!b) return null;
     const key = dim === "h" ? "h" : "w";
     return setRoiSize(key, b[key] + dir * ROI_STEP);
@@ -1339,7 +1369,7 @@
   // 선택한 박스의 폭(w)·높이(h)를 정해진 크기로 — 화면 끝에 붙은 박스는 그 끝을, 아니면 중심을 고정
   function setRoiSize(dim, value) {
     const i = activeRoiIdx();
-    const b = state.roi.boxes[i];
+    const b = slotBox(i);
     if (!b) return null;
     const key = dim === "h" ? "h" : "w";
     const size = clamp(Math.round(value * 1000) / 1000, ROI_MIN, ROI_MAX);
@@ -1379,11 +1409,14 @@
 
     const rr = Math.max(3, W * 0.008);
     const act = activeRoiIdx();
-    state.roi.boxes.forEach((b, i) => {
+    const slots = [[0, slotBox(0)], [1, slotBox(1)], [2, slotBox(2)]].filter((x) => x[1]);
+    // 선택한 박스를 맨 위에
+    slots.sort((a, b) => (a[0] === act) - (b[0] === act));
+    slots.forEach(([i, b]) => {
       const x = b.x * W, y = b.y * H, w = b.w * W, h = b.h * H;
       const on = i === act;
-      const color = i === 0 ? "#10B981" : "#0EA5E9";
-      cx.fillStyle = i === 0 ? "rgba(16,185,129,0.22)" : "rgba(14,165,233,0.22)";
+      const color = ["#10B981", "#0EA5E9", "#F59E0B"][i];
+      cx.fillStyle = ["rgba(16,185,129,0.22)", "rgba(14,165,233,0.22)", "rgba(245,158,11,0.22)"][i];
       cx.strokeStyle = color;
       cx.lineWidth = on ? Math.max(3, W * 0.006) : Math.max(2, W * 0.004);
       cx.setLineDash([]);
@@ -1392,9 +1425,8 @@
       else cx.rect(x, y, w, h);
       cx.fill();
       cx.stroke();
-
-      // 선택된 박스는 흰 점선 테두리를 한 겹 더 그려 눈에 띄게
       if (on) {
+        // 선택된 박스: 흰 점선 + 가운데 십자(작아져도 어디 있는지 보이게)
         cx.save();
         cx.setLineDash([Math.max(6, W * 0.014), Math.max(4, W * 0.01)]);
         cx.lineWidth = Math.max(1.5, W * 0.003);
@@ -1403,10 +1435,16 @@
         if (cx.roundRect) cx.roundRect(x + 2, y + 2, Math.max(1, w - 4), Math.max(1, h - 4), rr * 2);
         else cx.rect(x + 2, y + 2, Math.max(1, w - 4), Math.max(1, h - 4));
         cx.stroke();
+        cx.setLineDash([]);
+        const mx = x + w / 2, my = y + h / 2, arm = Math.max(10, W * 0.025);
+        cx.lineWidth = Math.max(2, W * 0.004);
+        cx.beginPath();
+        cx.moveTo(mx - arm, my); cx.lineTo(mx + arm, my);
+        cx.moveTo(mx, my - arm); cx.lineTo(mx, my + arm);
+        cx.stroke();
         cx.restore();
       }
-
-      // 번호 칩 (골대 1 / 골대 2)
+      // 이름 칩 (1 / 2 / C)
       const chip = Math.max(15, W * 0.045);
       cx.fillStyle = "rgba(11,17,22,0.82)";
       cx.beginPath();
@@ -1417,38 +1455,10 @@
       cx.font = "900 " + Math.round(chip * 0.68) + "px Pretendard, -apple-system, sans-serif";
       cx.textAlign = "center";
       cx.textBaseline = "middle";
-      cx.fillText(String(i + 1), x + 4 + chip / 2, y + 4 + chip / 2 + 1);
-
-      // × 삭제 버튼
-      const r = Math.max(11, W * 0.024);
-      const hx = x + w - r - 4, hy = y + r + 4;
-      cx.beginPath();
-      cx.arc(hx, hy, r, 0, Math.PI * 2);
-      cx.fillStyle = "rgba(11,17,22,0.85)";
-      cx.fill();
-      cx.strokeStyle = "#FF6B8A";
-      cx.lineWidth = 1.5;
-      cx.stroke();
-      cx.fillStyle = "#FF6B8A";
-      cx.font = "900 " + Math.round(r * 1.15) + "px Pretendard, -apple-system, sans-serif";
-      cx.fillText("✕", hx, hy + 1);
+      cx.fillText(i === 2 ? "C" : String(i + 1), x + 4 + chip / 2, y + 4 + chip / 2 + 1);
     });
 
-    // 그리고 있는 중인 임시 박스
-    const d = roiUi.drag;
-    if (d && d.mode === "new" && d.cur) {
-      const x = Math.min(d.start.nx, d.cur.nx) * W;
-      const y = Math.min(d.start.ny, d.cur.ny) * H;
-      const w = Math.abs(d.start.nx - d.cur.nx) * W;
-      const h = Math.abs(d.start.ny - d.cur.ny) * H;
-      cx.strokeStyle = "#22C55E";
-      cx.lineWidth = Math.max(2, W * 0.004);
-      cx.setLineDash([8, 6]);
-      cx.strokeRect(x, y, w, h);
-      cx.setLineDash([]);
-    }
-    cx.textAlign = "left";
-    cx.textBaseline = "alphabetic";
+    roiUi.lastW = W;
   }
 
   function captureFirstFrame(f) {
@@ -1529,66 +1539,58 @@
       ny: clamp((ev.clientY - rect.top) / (rect.height || 1), 0, 1)
     };
   }
-  function roiDeleteHit(p) {
-    const W = el.roiCanvas.width, H = el.roiCanvas.height;
-    const r0 = Math.max(11, W * 0.024);
-    const hit = r0 + 12;                      // 손가락 여유
-    for (let i = state.roi.boxes.length - 1; i >= 0; i--) {
-      const b = state.roi.boxes[i];
-      const hx = (b.x + b.w) * W - r0 - 4;
-      const hy = b.y * H + r0 + 4;
-      if (Math.hypot(p.nx * W - hx, p.ny * H - hy) <= hit) return i;
+  function roiHitSlot(p) {
+    // 위에 그려진 순서(선택한 박스 먼저)대로, 박스 테두리 바깥 손가락 여유 8px 포함
+    const W = el.roiCanvas.width || 1, H = el.roiCanvas.height || 1;
+    const padX = 8 / W, padY = 8 / H;
+    const order = [activeRoiIdx(), 0, 1, 2].filter((v, k, a) => a.indexOf(v) === k);
+    for (const i of order) {
+      const b = slotBox(i);
+      if (b && p.nx >= b.x - padX && p.nx <= b.x + b.w + padX && p.ny >= b.y - padY && p.ny <= b.y + b.h + padY) return i;
     }
     return -1;
   }
-  function oldestBoxIndex() {
-    let idx = 0, oldest = Infinity;
-    state.roi.boxes.forEach((b, i) => {
-      const t = b.touched || 0;
-      if (t < oldest) { oldest = t; idx = i; }
-    });
-    return idx;
+  function placeSlotAt(i, p) {
+    let b = slotBox(i);
+    if (!b) {
+      b = i === 2 ? defaultCenterBox() : { id: ++state.seq, x: 0, y: 0, w: 0.16, h: 0.4, touched: Date.now() };
+      setSlotBox(i, b);
+      if (i < 2) state.roi.active = Math.min(i, state.roi.boxes.length - 1);
+    }
+    b.x = clamp(p.nx - b.w / 2, 0, 1 - b.w);
+    b.y = clamp(p.ny - b.h / 2, 0, 1 - b.h);
+    b.touched = Date.now();
   }
 
+  // 박스 옮기기 (2026-12-18 "박스가 작아지면서 옮기기가 불편해"):
+  //  · 화면 아무 데나 끌면 선택한 박스가 손가락을 따라 움직인다 (박스 안을 정확히 잡지 않아도 됨)
+  //  · 다른 박스 위에서 시작하면 그 박스를 골라서 옮긴다
+  //  · 끌지 않고 탭하면: 다른 박스 위면 그 박스를 고르고, 아니면 선택한 박스가 그 자리로 온다
+  //  · 화면을 만져서 새 박스가 생기거나 기존 박스가 바뀌는 일은 없다
   el.roiCanvas.addEventListener("pointerdown", (ev) => {
     if (!state.roi.on || !state.files.length || state.busy) return;
     if (ev.button != null && ev.button !== 0) return;
     const p = roiPoint(ev);
     try { el.roiCanvas.setPointerCapture(ev.pointerId); } catch (e) {}
-    const di = roiDeleteHit(p);
-    if (di >= 0) { roiUi.drag = { mode: "del", idx: di }; return; }
-    const bi = state.roi.boxes.findIndex(
-      (b) => p.nx >= b.x && p.nx <= b.x + b.w && p.ny >= b.y && p.ny <= b.y + b.h
-    );
-    if (bi >= 0) {
-      const b = state.roi.boxes[bi];
-      // 박스를 탭하면 그 박스가 선택된다(크기 버튼 대상)
-      state.roi.active = bi;
-      updateRoiPick();
-      drawRoiFrame();
-      roiUi.drag = { mode: "move", idx: bi, ox: p.nx - b.x, oy: p.ny - b.y };
-      return;
-    }
-    // 빈 곳을 끌면 새 박스. 이미 2개면 먼저 만든 박스가 새로 그린 박스로 바뀐다
-    const target = state.roi.boxes.length < MAX_ROI ? state.roi.boxes.length : oldestBoxIndex();
-    state.roi.active = target;
-    roiUi.drag = { mode: "new", idx: target, start: p, cur: p };
+    const hit = roiHitSlot(p);
+    const idx = hit >= 0 ? hit : activeRoiIdx();
+    const b = slotBox(idx);
+    roiUi.drag = { idx: idx, hit: hit, start: p, bx: b ? b.x : 0, by: b ? b.y : 0, moved: false,
+                   px: ev.clientX, py: ev.clientY };
     ev.preventDefault();
   });
 
   el.roiCanvas.addEventListener("pointermove", (ev) => {
     const d = roiUi.drag;
     if (!d) return;
+    if (!d.moved && Math.hypot(ev.clientX - d.px, ev.clientY - d.py) < 6) return;   // 손 떨림은 탭으로
+    const b = slotBox(d.idx);
+    if (!b) return;
+    if (!d.moved) { d.moved = true; state.roi.active = d.idx; updateRoiPick(); }
     const p = roiPoint(ev);
-    if (d.mode === "move") {
-      const b = state.roi.boxes[d.idx];
-      if (!b) return;
-      b.x = clamp(p.nx - d.ox, 0, 1 - b.w);
-      b.y = clamp(p.ny - d.oy, 0, 1 - b.h);
-      b.touched = Date.now();
-    } else if (d.mode === "new") {
-      d.cur = p;
-    }
+    b.x = clamp(d.bx + (p.nx - d.start.nx), 0, 1 - b.w);
+    b.y = clamp(d.by + (p.ny - d.start.ny), 0, 1 - b.h);
+    b.touched = Date.now();
     drawRoiFrame();
   });
 
@@ -1598,22 +1600,9 @@
     if (!d) return;
     try { el.roiCanvas.releasePointerCapture(ev.pointerId); } catch (e) {}
     if (cancelled) { drawRoiFrame(); return; }
-    if (d.mode === "del") {
-      state.roi.boxes.splice(d.idx, 1);
-      state.roi.active = Math.max(0, Math.min(state.roi.active || 0, state.roi.boxes.length - 1));
-      toast("골대 영역을 지웠어요");
-    } else if (d.mode === "new" && d.cur) {
-      const x = Math.min(d.start.nx, d.cur.nx);
-      const y = Math.min(d.start.ny, d.cur.ny);
-      const w = Math.abs(d.start.nx - d.cur.nx);
-      const h = Math.abs(d.start.ny - d.cur.ny);
-      if (w >= 0.04 && h >= 0.04) {
-        const box = { id: ++state.seq, x, y, w, h, touched: Date.now() };
-        if (d.idx < state.roi.boxes.length) state.roi.boxes[d.idx] = box;
-        else state.roi.boxes.push(box);
-        if (state.roi.boxes.length > MAX_ROI) state.roi.boxes.length = MAX_ROI;
-        state.roi.active = Math.min(d.idx, state.roi.boxes.length - 1);
-      }
+    if (!d.moved) {
+      if (d.hit >= 0 && d.hit !== activeRoiIdx()) state.roi.active = d.hit;   // 다른 박스 탭 → 고르기
+      else placeSlotAt(activeRoiIdx(), d.start);                            // 그 밖 → 선택한 박스를 그 자리로
     }
     saveRoi();
     updateRoiHint();
@@ -1622,6 +1611,18 @@
   }
   el.roiCanvas.addEventListener("pointerup", (ev) => endRoiDrag(ev, false));
   el.roiCanvas.addEventListener("pointercancel", (ev) => endRoiDrag(ev, true));
+
+  el.roiDel.addEventListener("click", () => {
+    const i = activeRoiIdx();
+    if (!slotBox(i)) return;
+    setSlotBox(i, null);
+    if (i < 2) state.roi.active = 0;
+    saveRoi();
+    updateRoiHint();
+    refreshScanBtn();
+    drawRoiFrame();
+    toast(i === 2 ? "센터 박스를 지웠어요" : "골대 박스를 지웠어요");
+  });
 
   el.roiToggle.addEventListener("change", async () => {
     state.roi.on = el.roiToggle.checked;
@@ -1638,6 +1639,7 @@
 
   el.roiPreset.addEventListener("click", async () => {
     state.roi.boxes = defaultRoiBoxes();
+    state.roi.center = defaultCenterBox();
     state.roi.active = 0;
     state.roi.on = true;
     el.roiToggle.checked = true;
@@ -1647,11 +1649,12 @@
     refreshScanBtn();
     await ensureRoiFrame();
     drawRoiFrame();
-    toast("좌우 골대 영역을 잡았어요 — 폭·높이 슬라이더로 크기를 맞추세요");
+    toast("골대 둘과 센터를 잡았어요 — 박스를 골라 끌어서 옮기고, 슬라이더로 크기를 맞추세요");
   });
 
   el.roiClear.addEventListener("click", () => {
     state.roi.boxes = [];
+    state.roi.center = null;
     state.roi.active = 0;
     saveRoi();
     updateRoiHint();
@@ -3061,7 +3064,7 @@
   }
 
   // 저해상도 프레임을 훑어 지정한 골대 박스 안의 픽셀 변화량만 계산한다
-  async function analyzeMotion(file, boxes, onProgress) {
+  async function analyzeMotion(file, boxes, onProgress, center) {
     if (!boxes || !boxes.length) return null;
     const v = getMotionVideo();
     let cv = null;
@@ -3135,6 +3138,15 @@
       const gy = Math.min(RESTART.rows - 1, Math.floor((y * RESTART.rows) / ch));
       for (let x = 0; x < cw; x++) aMap[y * cw + x] = gy * RESTART.cols + Math.min(RESTART.cols - 1, Math.floor((x * RESTART.cols) / cw));
     }
+    // 센터 서클 박스 (있으면) — 킥오프가 센터에서 시작됐는지 볼 움직임
+    let cReg = null;
+    if (center && roiBoxOk(center)) {
+      const x = Math.round(clamp(center.x, 0, 1) * cw), y = Math.round(clamp(center.y, 0, 1) * ch);
+      const w = Math.min(Math.round(clamp(center.w, 0, 1) * cw), cw - x), h = Math.min(Math.round(clamp(center.h, 0, 1) * ch), ch - y);
+      if (w >= 2 && h >= 2) cReg = { x: x, y: y, w: w, h: h };
+    }
+    const cEnergy = new Float32Array(n);
+    const cCur = cReg ? new Float32Array(cReg.w * cReg.h) : null, cPrev = cReg ? new Float32Array(cReg.w * cReg.h) : null;
     const prev = regions.map((r) => new Float32Array(r.w * r.h));
     const cur = regions.map((r) => new Float32Array(r.w * r.h));
     const maxCells = regions.reduce((m, r) => Math.max(m, r.cells.length), 1);
@@ -3149,6 +3161,7 @@
       if (!ok || v.readyState < 2) {
         skipped++;
         energy[i] = NaN;
+        cEnergy[i] = NaN;
         act[i] = NaN;
         turf[i] = NaN;
         wholePrev = null;
@@ -3194,6 +3207,13 @@
           eCnt++;
         }
         energy[i] = havePrev && eCnt ? eTotal / eCnt : 0;
+        if (cReg) {
+          sampleLuma(cx, cReg, cCur);
+          let cs = 0;
+          if (havePrev) for (let j = 0; j < cCur.length; j++) cs += Math.abs(cCur[j] - cPrev[j]);
+          cEnergy[i] = havePrev ? cs / cCur.length : NaN;
+          cPrev.set(cCur);
+        }
         for (let k = 0; k < regions.length; k++) prev[k].set(cur[k]);
         havePrev = true;
       }
@@ -3232,10 +3252,24 @@
     const turfClear = tv.length ? tv[Math.min(tv.length - 1, Math.floor(tv.length * BREAK.clearPct))] : 0;
     const turfRatio = new Float32Array(n);
     for (let i = 0; i < n; i++) turfRatio[i] = (isFinite(turf[i]) && turfClear > 0.05) ? turf[i] / turfClear : NaN;
+    // 센터 움직임도 median + MAD 로 z 점수화
+    let centerZ = null;
+    if (cReg) {
+      const cv2 = [];
+      for (let i = 0; i < n; i++) if (isFinite(cEnergy[i])) cv2.push(cEnergy[i]);
+      if (cv2.length >= 4) {
+        cv2.sort((a, b) => a - b);
+        const cm = cv2[cv2.length >> 1];
+        const cd = cv2.map((x) => Math.abs(x - cm)).sort((a, b) => a - b);
+        const cs = Math.max(cd[cd.length >> 1] * 1.4826, cm * 0.15, MOTION.sigmaFloor);
+        centerZ = new Float32Array(n);
+        for (let i = 0; i < n; i++) centerZ[i] = isFinite(cEnergy[i]) ? (cEnergy[i] - cm) / cs : NaN;
+      }
+    }
     return {
       duration: dur, step: step, times: times, energy: energy, z: zs,
       med: med, sigma: sigma, skipped: skipped, regions: regions.length,
-      act: actRatio, actMed: actMed, turf: turfRatio, turfClear: turfClear
+      act: actRatio, actMed: actMed, turf: turfRatio, turfClear: turfClear, centerZ: centerZ
     };
     } finally {
       // 골대 스캔이 끝나면 <video> 디코더와 프레임 캔버스를 바로 비운다
@@ -3385,10 +3419,21 @@
       if (j - i + 1 < need) { i = j; continue; }
       // 멈춤 시작 뒤 within초 안에 다시 움직이나
       const lim = Math.min(a.length - 1, i + Math.round(RESTART.within / step));
-      for (let k = j + 1; k <= lim; k++) {
-        if (sm(k) >= RESTART.resume) return { stop: ts[i], restart: ts[k] };
+      let k = j + 1;
+      while (k <= lim && !(sm(k) >= RESTART.resume)) k++;
+      if (k > lim) return null;   // 멈추긴 했는데 다시 시작하지 않음 (쿼터 끝 등)
+      // 센터 박스가 있으면 킥오프가 센터에서 시작됐는지 확인 — 아니면(파울·킥인 등) 다음 멈춤을 찾는다
+      if (motion.centerZ) {
+        const cz = motion.centerZ;
+        let kick = -Infinity;
+        for (let q = 0; q < cz.length; q++) {
+          const dt = ts[q] - ts[k];
+          if (dt >= -RESTART.kickBefore && dt <= RESTART.kickAfter && isFinite(cz[q])) kick = Math.max(kick, cz[q]);
+        }
+        if (kick < RESTART.kickZ) { i = k; continue; }
+        return { stop: ts[i], restart: ts[k], kick: kick };
       }
-      return null;   // 멈추긴 했는데 다시 시작하지 않음 (쿼터 끝 등)
+      return { stop: ts[i], restart: ts[k] };
     }
     return null;
   }
@@ -3609,7 +3654,7 @@
             motion = await analyzeMotion(f, state.roi.boxes, (frac) => {
               setScanProgress((i + frac) / N,
                 (i + 1) + "/" + N + " 쿼터 골대 움직임 분석 중… " + Math.round(frac * 100) + "%");
-            });
+            }, state.roi.center);
             if (!motion) motionFails.push(f.name);
           } catch (err) {
             motion = null;
@@ -4275,10 +4320,12 @@
     inlineId: () => inlineId,
     editId: () => editId,
     shellParent: () => (el.playerShell.parentNode ? el.playerShell.parentNode.id || el.playerShell.parentNode.className : ""),
-    roiSetBoxes: (boxes) => {
+    roiSetBoxes: (boxes, center) => {
       state.roi.boxes = (boxes || []).slice(0, MAX_ROI).map((b) => ({
         id: ++state.seq, x: b.x, y: b.y, w: b.w, h: b.h, touched: Date.now()
       }));
+      if (center !== undefined) state.roi.center = center ? { id: ++state.seq, x: center.x, y: center.y,
+        w: center.w, h: center.h, touched: Date.now() } : null;
       state.roi.active = 0;
       state.roi.on = true;
       el.roiToggle.checked = true;

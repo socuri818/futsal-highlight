@@ -28,7 +28,7 @@ for name in ('desktop', 'mobile'):
           f" · 탭1 배지 '{m.get('tab1_badge')}'")
     print(f"  Step1 → Step2: 단계 {m.get('after_next_step')} 패널 {m.get('after_next_panels')}"
           f" · 여유 {m['default_pre_post']} → {m['pre_post']}")
-    print(f"  골대 영역: 캔버스 {m.get('roi_canvas_size')} · 드래그 {m.get('roi_drag2')}"
+    print(f"  골대 영역: 캔버스 {m.get('roi_canvas_size')} · 놓기 {m.get('roi_placed')} · 옮기기 {m.get('roi_move')}"
           f" · 삭제 후 {m.get('roi_after_delete')} · 자동배치 {m.get('roi_preset')}")
     print(f"  박스 크기 버튼: 칩 {m.get('roi_pick')} · 선택 {m.get('roi_active_after_chip')}"
           f" · {m.get('roi_resize')} · 되돌림 {m.get('roi_restore_ok')}")
