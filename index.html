@@ -691,6 +691,10 @@
   .lab-btn.on { background: var(--mint); border-color: var(--green); color: var(--ink-strong); }
 
   .dropzone { background: var(--surface-2); border-color: var(--mint-line); }
+  .dz-status { margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radius); background: var(--mint); color: var(--ink-strong); font-size: 13px; font-weight: 600; }
+  .dz-status::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border: 2px solid var(--green); border-right-color: transparent; border-radius: 50%; vertical-align: -1px; animation: dzspin .8s linear infinite; }
+  @keyframes dzspin { to { transform: rotate(360deg); } }
+  .dropzone.busy { opacity: .6; pointer-events: none; }
   .dz-icon { border-radius: 0; background: var(--green); color: var(--on-green); border: 0; box-shadow: none;
     clip-path: polygon(0 0, 100% 0, calc(100% - 8px) 100%, 0 100%); }
   .qbadge {
@@ -808,6 +812,7 @@
           <span class="dz-main">쿼터 영상 선택</span>
           <span class="dz-sub">1~8개 · 한 번에 여러 개 · mp4 / mov / webm</span>
         </label>
+        <p class="dz-status" id="dzStatus" role="status" aria-live="polite" hidden></p>
         <ul class="qlist" id="quarterList"></ul>
         <div class="row-between" id="fileSummary" hidden>
           <span>총 <b id="sumCount">0</b>쿼터</span>
@@ -1223,7 +1228,7 @@
 
   const $ = (sel) => document.querySelector(sel);
   const el = {
-    fileInput: $("#fileInput"), dropzone: $("#dropzone"), quarterList: $("#quarterList"),
+    fileInput: $("#fileInput"), dropzone: $("#dropzone"), dzStatus: $("#dzStatus"), quarterList: $("#quarterList"),
     fileMeta: $("#fileMeta"), fileSummary: $("#fileSummary"), sumCount: $("#sumCount"),
     sumDur: $("#sumDur"), clearAll: $("#clearAll"),
     toStep1: $("#toStep1"), toStep2: $("#toStep2"), toStep2b: $("#toStep2b"),
@@ -1326,6 +1331,68 @@
   /* =========================================================
    * 영상 메타 읽기
    * =======================================================*/
+  /* 아이폰 사파리는 저전력 모드 등에서 <video>가 메타데이터를 안 불러와
+   * (loadedmetadata가 안 옴) 사진 보관함 영상을 골라도 한참 아무 반응이 없었다(2026-12-19).
+   * mp4/mov는 파일 앞뒤의 상자(atom) 머리만 읽어 moov → mvhd(길이), tkhd(가로·세로)를 직접 꺼낸다.
+   * mdat(영상 본문)은 크기만 보고 건너뛰므로 몇 GB 파일도 수 KB~수 MB만 읽는다. */
+  async function readMp4Meta(file) {
+    const rd = async (a, b) => new DataView(await file.slice(a, b).arrayBuffer());
+    const fourcc = (dv, o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));
+    try {
+      let off = 0, moov = null;
+      for (let n = 0; n < 64 && off + 8 <= file.size; n++) {
+        const h = await rd(off, Math.min(file.size, off + 16));
+        let size = h.getUint32(0), hdr = 8;
+        const type = fourcc(h, 4);
+        if (n === 0 && type !== "ftyp" && type !== "wide" && type !== "mdat" && type !== "moov" && type !== "free") return null;
+        if (size === 1) { size = h.getUint32(8) * 4294967296 + h.getUint32(12); hdr = 16; }
+        else if (size === 0) size = file.size - off;
+        if (size < hdr) return null;
+        if (type === "moov") {
+          if (size > 64 * 1024 * 1024) return null;
+          moov = await rd(off, off + size);
+          break;
+        }
+        off += size;
+      }
+      if (!moov) return null;
+      let duration = 0, w = 0, h = 0;
+      const walk = (a, b, depth) => {
+        let o = a;
+        while (o + 8 <= b) {
+          let size = moov.getUint32(o), hdr = 8;
+          const type = fourcc(moov, o + 4);
+          if (size === 1) { size = moov.getUint32(o + 8) * 4294967296 + moov.getUint32(o + 12); hdr = 16; }
+          else if (size === 0) size = b - o;
+          if (size < hdr || o + size > b) break;
+          const c = o + hdr;
+          if (type === "mvhd") {
+            const v1 = moov.getUint8(c) === 1;
+            const ts = moov.getUint32(c + (v1 ? 20 : 12));
+            const du = v1 ? moov.getUint32(c + 24) * 4294967296 + moov.getUint32(c + 28) : moov.getUint32(c + 16);
+            if (ts > 0) duration = du / ts;
+          } else if (type === "tkhd" && !w) {
+            const v1 = moov.getUint8(c) === 1;
+            const m = c + (v1 ? 52 : 40);           // 회전 행렬 시작
+            const tw = moov.getUint32(m + 36) / 65536, th = moov.getUint32(m + 40) / 65536;
+            if (tw > 0 && th > 0) {
+              const ma = moov.getInt32(m), mb = moov.getInt32(m + 4);
+              const turned = ma === 0 && mb !== 0;  // 세로로 찍은 영상(90°/270°)
+              w = Math.round(turned ? th : tw); h = Math.round(turned ? tw : th);
+            }
+          } else if ((type === "trak" || type === "mdia") && depth < 3) {
+            walk(c, o + size, depth + 1);
+          }
+          o += size;
+        }
+      };
+      walk(8, moov.byteLength, 0);
+      return duration > 0 ? { duration, w, h } : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function loadVideoMeta(url) {
     return new Promise((resolve) => {
       const v = document.createElement("video");
@@ -1341,12 +1408,13 @@
         v.load();
         resolve(res);
       };
-      const timer = setTimeout(() => finish({ duration: 0, w: 0, h: 0 }), 12000);
+      const timer = setTimeout(() => finish({ duration: 0, w: 0, h: 0 }), 8000);
       v.addEventListener("loadedmetadata", () => {
         finish({ duration: isFinite(v.duration) ? v.duration : 0, w: v.videoWidth, h: v.videoHeight });
       });
       v.addEventListener("error", () => finish({ duration: 0, w: 0, h: 0 }));
       v.src = url;
+      try { v.load(); } catch (e) {}
     });
   }
 
@@ -1822,7 +1890,17 @@
   /* =========================================================
    * 1) 파일 등록
    * =======================================================*/
+  let loadingFiles = 0;
+  function showDzStatus() {
+    el.dzStatus.hidden = loadingFiles <= 0;
+    el.dropzone.classList.toggle("busy", loadingFiles > 0);
+    if (loadingFiles > 0) el.dzStatus.textContent = "영상 " + loadingFiles + "개 불러오는 중…";
+  }
   async function addFiles(list) {
+    if (!list || !list.length) {
+      toast("고른 영상을 받지 못했어요 — 다시 골라 주세요", true);
+      return;
+    }
     const incoming = Array.prototype.slice.call(list).filter(
       (f) => (f.type && f.type.indexOf("video/") === 0) || ACCEPT.test(f.name)
     );
@@ -1830,22 +1908,32 @@
       toast("영상 파일만 넣을 수 있어요", true);
       return;
     }
-    if (state.files.length >= MAX_FILES) {
+    if (state.files.length + loadingFiles >= MAX_FILES) {
       toast("쿼터 영상은 최대 " + MAX_FILES + "개까지예요", true);
       return;
     }
-    const room = MAX_FILES - state.files.length;
+    const room = MAX_FILES - state.files.length - loadingFiles;
     const take = incoming.slice(0, room);
     if (incoming.length > room) toast("최대 " + MAX_FILES + "개까지만 담았어요", true);
 
-    for (const file of take) {
+    // 고른 즉시 반응을 보여 준다 — 큰 영상은 메타데이터를 읽는 데 몇 초 걸릴 수 있다
+    loadingFiles += take.length;
+    showDzStatus();
+    const metas = await Promise.all(take.map(async (file) => {
       const url = URL.createObjectURL(file);
-      const meta = await loadVideoMeta(url);
+      let meta = /\.(mp4|m4v|mov|3gp)$/i.test(file.name || "") || /mp4|quicktime|3gpp/.test(file.type || "")
+        ? await readMp4Meta(file) : null;
+      if (!meta) meta = await loadVideoMeta(url);
+      loadingFiles--;
+      showDzStatus();
+      return { file, url, meta };
+    }));
+    for (const { file, url, meta } of metas) {
       state.files.push({
         id: ++state.seq,
         file: file,
         url: url,
-        name: file.name || ("영상 " + state.files.length),
+        name: file.name || ("영상 " + (state.files.length + 1)),
         size: file.size,
         duration: meta.duration,
         w: meta.w, h: meta.h
