@@ -1166,6 +1166,18 @@
   // 대비로 보고, 후보 뒤에 '한동안 멈춤 → 다시 움직임'이 있으면
   // 숨겨졌던 후보를 골로 되살린다. 되살리기만 하고 빼지는 않는다.
   // ⚠ 실제 경기 원본으로 아직 맞추지 않은 값 (샘플은 앱이 만든 하이라이트라 재시작 장면이 잘려 있음)
+  // 들고 찍거나 공을 따라 움직이며 찍은 영상 (2026-12-19 "움직이는 촬영한 풋살경기는 하이라이트가 아예 안잡혀")
+  // 카메라가 움직이면 화면 전체가 매 프레임 바뀐다 — 화면을 16×9칸으로 나눠 '움직인 칸' 비율의 중앙값(actMed)으로 구분.
+  // 샘플(삼각대 고정) 0.08 · 좌우로 패닝 0.94 · 손떨림+패닝 0.98 → 0.5 를 넘으면 움직이는 카메라로 본다.
+  // 이때 골대 박스는 골대를 따라가지 못하고, 잔디 비율·멈춤 감지도 카메라 움직임에 흔들린다:
+  //  · 골대 움직임 근거(🥅)와 '멈춤 → 재시작' 되살리기는 쓰지 않고 환호 소리만으로 골을 고른다
+  //  · 쉬는 시간(카메라 앞이 가려짐)은 잔디가 거의 다 안 보일 때만으로 기준을 크게 낮춘다
+  //    (기본 기준으로는 손떨림 영상의 48%가 '가려짐'으로 잡혀 골 장면까지 모두 지워졌다)
+  const CAMERA = {
+    movingAct: 0.5,
+    breakRatio: 0.5,     // 움직이는 카메라: 잔디가 '잘 보일 때'의 절반 아래여야 가려짐
+    breakShare: 0.6      // 그리고 클립의 60% 이상이 그래야 쉬는 시간
+  };
   const RESTART = {
     cols: 16, rows: 9,   // 화면을 이 칸으로 나눠 (320×180 기준 칸 하나 20×20px)
     cellThr: 3,          // 칸의 평균 밝기 변화가 이 이상이면 '움직인 칸' (압축 잡음 1~2 위)
@@ -3498,7 +3510,8 @@
     return {
       duration: dur, step: step, times: times, energy: energy, z: zs,
       med: med, sigma: sigma, skipped: skipped, regions: regions.length,
-      act: actRatio, actMed: actMed, turf: turfRatio, turfClear: turfClear, centerZ: centerZ
+      act: actRatio, actMed: actMed, turf: turfRatio, turfClear: turfClear, centerZ: centerZ,
+      moving: actMed >= CAMERA.movingAct
     };
     } finally {
       // 골대 스캔이 끝나면 <video> 디코더와 프레임 캔버스를 바로 비운다
@@ -3618,11 +3631,12 @@
   function breakShare(motion, from, to) {
     if (!motion || !motion.turf) return null;
     let hid = 0, k = 0;
+    const ratio = motion.moving ? CAMERA.breakRatio : BREAK.ratio;
     for (let i = 0; i < motion.times.length; i++) {
       const t = motion.times[i];
       if (t < from || t > to || !isFinite(motion.turf[i])) continue;
       k++;
-      if (motion.turf[i] < BREAK.ratio) hid++;
+      if (motion.turf[i] < ratio) hid++;
     }
     return k >= 4 ? hid / k : null;
   }
@@ -3690,7 +3704,7 @@
       }
     });
     // 숨겨진 후보 중 뒤에 '멈춤 → 센터 재시작'이 보이면 골로 되살린다 (빼지는 않는다)
-    if (motion && motion.act) {
+    if (motion && motion.act && !motion.moving) {
       list.forEach((c) => {
         if (c.included) return;
         const r = findRestart(motion, c.peak);
@@ -3708,7 +3722,7 @@
       list.forEach((c) => {
         const sh = breakShare(motion, c.start, c.end);
         c.breakShare = sh;
-        if (sh != null && sh >= BREAK.share) {
+        if (sh != null && sh >= (motion.moving ? CAMERA.breakShare : BREAK.share)) {
           c.isBreak = true;
           c.included = false;
           c.goalHidden = true;
@@ -3838,6 +3852,7 @@
     const failures = [];
     const partials = [];   // 파일 끝이 잘려 앞부분만 분석한 영상
     const motionFails = [];
+    const movingCams = [];  // 카메라가 움직여 골대 박스를 쓰지 않은 영상
     state.lastAudioFails = [];
     const t0 = Date.now();
 
@@ -3891,9 +3906,12 @@
           }
         }
 
+        // 움직이는 카메라면 골대 박스 움직임은 근거로 쓰지 않는다 (쉬는 시간 판정에만 완화해서 씀)
+        if (motion && motion.moving) movingCams.push(f.name);
+        const netMotion = motion && !motion.moving ? motion : null;
         const dur = (audio && audio.duration) || f.duration || 0;
         const fileClips = [];
-        buildCandidates(audio, motion, state.sens).forEach((p) => {
+        buildCandidates(audio, netMotion, state.sens).forEach((p) => {
           // 앞 여유는 소리가 커지기 시작한 순간부터, 뒤 여유는 이어진 환호의 마지막 피크부터
           const from = p.onset != null ? p.onset : p.time;
           const to = p.endT != null ? p.endT : p.time;
@@ -3906,7 +3924,7 @@
             included: true, manual: false
           });
         });
-        if (state.goalMode) applyGoalMode(fileClips, !!(goalOn && motion), goalOn ? motion : null);
+        if (state.goalMode) applyGoalMode(fileClips, !!(goalOn && netMotion), goalOn ? motion : null);
         // 쉬는 시간은 목록에도 남기지 않는다 / 같은 쿼터에서 겹치는 클립은 합치거나 잘라서 반복을 막는다
         resolveOverlaps(fileClips.filter((c) => !c.isBreak)).forEach((c) => autoClips.push(c));
 
@@ -3965,13 +3983,13 @@
 
     // 분석이 끝나면 후보 단계로 자동 이동 — 탭으로 언제든 되돌아올 수 있다
     state.scanned = true;
-    buildCandNote(autoClips, failures, motionFails, roiOn, partials, goalOn);
+    buildCandNote(autoClips, failures, motionFails, roiOn, partials, goalOn, movingCams);
     updateTabs();
     setStep(3);
   }
 
   // 3단계 첫 줄에 남기는 분석 요약
-  function buildCandNote(autoClips, failures, motionFails, roiOn, partials, goalOn) {
+  function buildCandNote(autoClips, failures, motionFails, roiOn, partials, goalOn, movingCams) {
     const cnt = (b) => autoClips.filter((c) => c.basis === b).length;
     let html = "";
     if (failures.length && !autoClips.length) {
@@ -3994,6 +4012,10 @@
         if (!roiOn) html += "<br />지금은 환호 길이만으로 골을 골랐어요 · <b>2. 분석</b>에서 골대 박스를 켜면 더 정확해요.";
       }
       if (roiOn && motionFails.length) html += "<br />골대 움직임을 읽지 못한 영상: " + motionFails.join(", ");
+    }
+    if (movingCams && movingCams.length) {
+      html += (html ? "<br />" : "") + "🎥 <b>카메라가 움직이는 영상</b>이라 골대 박스 대신 환호 소리로만 골랐어요: " +
+        movingCams.join(", ");
     }
     if (partials && partials.length) {
       html += (html ? "<br />" : "") + "⚠ <b>파일 끝부분이 잘려 있어</b> 앞부분만 분석했어요: " + partials.join(", ") +

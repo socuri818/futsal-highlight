@@ -91,7 +91,11 @@ async def main():
     res, fails = {}, []
     async with async_playwright() as p:
         b = await p.chromium.launch(args=["--no-sandbox"])
-        pg = await (await b.new_context()).new_page()
+        ctx = await b.new_context()
+        # 웹폰트는 오프라인 테스트 환경에서 닿지 않는다 — 빈 응답으로 대신해 콘솔 에러를 막는다
+        await ctx.route("**://fonts.googleapis.com/**", lambda r: r.fulfill(status=200, content_type="text/css", body=""))
+        await ctx.route("**://fonts.gstatic.com/**", lambda r: r.fulfill(status=204, body=""))
+        pg = await ctx.new_page()
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
