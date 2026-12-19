@@ -2903,7 +2903,24 @@
     };
     const FRAG_DROP = { stts: 1, stsc: 1, stsz: 1, stz2: 1, stco: 1, co64: 1, ctts: 1, stss: 1, sdtp: 1,
                         sbgp: 1, sgpd: 1, subs: 1, saiz: 1, saio: 1, stps: 1, cslg: 1 };
+    // 공간 음향 아이폰 영상(2026-12-19 "IMG_4505.MOV … tracks:mp4a+apac, offline[mp4a]:EncodingError …"):
+    // APAC 가 기본 트랙이고 호환용 AAC 트랙은 '꺼짐(disabled)' + 같은 대체 그룹(alternate group) + fallback 참조(tref)로 저장된다.
+    // AAC 트랙만 떼어 내도 꺼짐 표시가 남아 Safari(AVFoundation)가 '재생할 오디오 없음'으로 보고 디코딩을 거부했다.
+    // → 떼어 낸 트랙은 켜짐·영상에 포함·미리보기에 포함(0x7), 대체 그룹 0 으로 바꾸고 tref 는 뺀다.
+    function enableTkhd(out) {
+      if (!out || out.length < 8 + 48) return out;
+      const c = out.slice();
+      const v1 = c[8] === 1;
+      c[11] |= 0x07;
+      const alt = 8 + (v1 ? 46 : 34);
+      c[alt] = 0; c[alt + 1] = 0;
+      return c;
+    }
     function serializeNode(node, offsets) {
+      const out = serializeNodeRaw(node, offsets);
+      return node.type === "tkhd" ? enableTkhd(out) : out;
+    }
+    function serializeNodeRaw(node, offsets) {
       if (trunc) {
         if (node.type === "stts") return mp4Box("stts", truncStts);
         if (node.type === "stsz" || node.type === "stz2") {
@@ -2952,7 +2969,7 @@
                             node.type === "minf" || node.type === "stbl")) {
         // trak 직계의 edts(편집 목록)는 뺀다 — Apple CoreAudio 가 오디오 단독 MP4 에서
         // 빈 편집(empty edit)을 만나면 디코딩을 거부하는 경우가 있다
-        const kids = node.children.filter((c) => !(node.type === "trak" && c.type === "edts"));
+        const kids = node.children.filter((c) => !(node.type === "trak" && (c.type === "edts" || c.type === "tref")));
         return mp4Box(node.type, mp4Join(kids.map((c) => serializeNode(c, offsets))));
       }
       return mb.subarray(node.start, node.end);

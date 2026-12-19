@@ -35,7 +35,9 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
 
 async def main():
-    spatial = make('spatial_like.mov', ['-map', '0:v', '-map', '0:a', '-map', '0:a', '-c:v', 'copy', '-c:a:0', 'alac', '-c:a:1', 'aac'])
+    # 실제 아이폰처럼 AAC 트랙은 '꺼짐' + 같은 대체 그룹으로 (APAC 가 기본 트랙)
+    spatial = make('spatial_like.mov', ['-map', '0:v', '-map', '0:a', '-map', '0:a', '-c:v', 'copy', '-c:a:0', 'alac', '-c:a:1', 'aac',
+                                        '-disposition:a:0', 'default', '-disposition:a:1', '0'])
     only = make('apac_only.mov', ['-map', '0:v', '-map', '0:a', '-c:v', 'copy', '-c:a', 'alac'])
     srv = socketserver.TCPServer(('127.0.0.1', PORT), functools.partial(Quiet, directory=ROOT))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -51,6 +53,12 @@ async def main():
             await pg.wait_for_timeout(300)
             await pg.set_input_files('#fileInput', [spatial, only])
             await pg.wait_for_function("__fhc.state.files.length===2", timeout=30000)
+            # 떼어 낸 AAC 트랙은 켜짐(0x7)·대체 그룹 0·tref 없음이어야 한다 (Safari 가 꺼진 트랙을 거부, 2026-12-19 IMG_4505)
+            res['tkhd'] = await pg.evaluate("""async () => { const ex = await __fhc.extractAudioOnlyMp4(__fhc.state.files[0].file, 0);
+                const u = new Uint8Array(await ex.blob.arrayBuffer()); let s = '';
+                for (let i = 0; i < Math.min(u.length, 60000); i++) s += String.fromCharCode(u[i]);
+                const k = s.indexOf('tkhd'), v = u[k + 4], a = k + 4 + (v ? 46 : 34);
+                return { flags: u[k + 7], alt: (u[a] << 8) | u[a + 1], tref: s.indexOf('tref') >= 0 }; }""")
             res['spatial'] = await pg.evaluate("""async () => { const f = __fhc.state.files[0];
                 try { const d = await __fhc.decodeAudioFile(f.file); const o = { ok: true, dur: d.audio.duration, codec: d.stats.codec, tracks: d.stats.tracks }; d.release(); return o; }
                 catch (e) { return { ok: false, code: e.code || e.name, detail: e.detail }; } }""")
@@ -68,6 +76,9 @@ async def main():
     sp = res['spatial']
     if not sp.get('ok') or sp.get('codec') != 'mp4a' or not (sp.get('dur', 0) > 35):
         fails.append('APAC+AAC 영상의 소리를 읽지 못함 %s' % sp)
+    tk = res['tkhd']
+    if (tk['flags'] & 7) != 7 or tk['alt'] != 0 or tk['tref']:
+        fails.append('떼어 낸 AAC 트랙이 켜지지 않음 %s' % tk)
     if '공간 음향(APAC)' not in res['only_note']:
         fails.append('APAC 전용 영상 안내에 이유가 없음: %s' % res['only_note'])
     print('ALL PASS' if not fails else 'FAIL\n- ' + '\n- '.join(fails))
