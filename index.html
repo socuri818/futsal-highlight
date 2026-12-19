@@ -2632,7 +2632,17 @@
   }
 
   // 1GB MP4 에서 오디오 샘플만 뽑아 작은 MP4 Blob 으로 돌려준다
-  async function extractAudioOnlyMp4(file) {
+  // 오디오 트랙 고르는 순서 — 2026-12-19 "IMG_4503.MOV … decode-failed · offline:EncodingError,audio:EncodingError"
+  // 최신 아이폰은 공간 음향으로 찍으면 첫 오디오 트랙이 APAC('apac', 브라우저가 못 푸는 애플 전용 코덱)이고
+  // 그 뒤에 호환용 스테레오 AAC('mp4a') 트랙이 붙는다. 예전엔 첫 'soun' 트랙만 써서 디코딩이 실패했다.
+  // AAC → 무압축/무손실 → 기타 순으로 고르고, 실패하면 다음 트랙으로 다시 시도한다.
+  const AUDIO_CODEC_RANK = { mp4a: 0, lpcm: 1, sowt: 1, twos: 1, alac: 2, fLaC: 2, Opus: 2, opus: 2, "ac-3": 3, "ec-3": 3 };
+  function audioCodecRank(codec) {
+    if (codec === "apac") return 9;                   // 공간 음향 — 거의 모든 브라우저가 못 푼다
+    return codec in AUDIO_CODEC_RANK ? AUDIO_CODEC_RANK[codec] : 5;
+  }
+
+  async function extractAudioOnlyMp4(file, pick) {
     const t0 = window.performance && performance.now ? performance.now() : Date.now();
     const total = file.size || 0;
     if (total < 1024) throw mp4Err("not-mp4");
@@ -2677,8 +2687,8 @@
     const traks = moovKids.filter((n) => n.type === "trak");
     if (!traks.length) throw mp4Err("no-audio");
 
-    // 3) 오디오 트랙(mdia/hdlr === 'soun') 하나만 고른다
-    let audioTrak = null, stbl = null;
+    // 3) 오디오 트랙(mdia/hdlr === 'soun')을 모두 찾아 브라우저가 풀 수 있는 코덱 순으로 줄 세우고 pick번째를 쓴다
+    const souns = [];
     for (let i = 0; i < traks.length; i++) {
       const mdia = mp4Find(traks[i].children, "mdia");
       const hdlr = mdia ? mp4Find(mdia.children, "hdlr") : null;
@@ -2687,9 +2697,14 @@
       const minf = mp4Find(mdia.children, "minf");
       const st = minf ? mp4Find(minf.children, "stbl") : null;
       if (!st) continue;
-      audioTrak = traks[i]; stbl = st; break;
+      const sd = mp4Find(st.children || [], "stsd");
+      const cc = sd && sd.body + 16 <= sd.end ? rdType(mb, sd.body + 12) : "";
+      souns.push({ trak: traks[i], stbl: st, codec: cc, order: souns.length });
     }
-    if (!audioTrak || !stbl) throw mp4Err("no-audio");
+    if (!souns.length) throw mp4Err("no-audio");
+    souns.sort((a, b) => (audioCodecRank(a.codec) - audioCodecRank(b.codec)) || (a.order - b.order));
+    const chosen = souns[Math.min(pick || 0, souns.length - 1)];
+    const audioTrak = chosen.trak, stbl = chosen.stbl;
 
     const stblKids = stbl.children || [];
     const stsd = mp4Find(stblKids, "stsd");
@@ -2983,6 +2998,7 @@
       cutInfo: cutInfo,
       calls: dataParts.length,
       codec: codec,
+      tracks: souns.map((t) => t.codec || "?"),   // 고르는 순서대로 정렬된 오디오 트랙 코덱들
       sampleRate: sr,
       channels: ch,
       ms: Math.round(((window.performance && performance.now ? performance.now() : Date.now()) - t0))
@@ -3071,12 +3087,13 @@
     let extracted = null;
     if (onStage) onStage("extract");
     try {
-      extracted = await extractAudioOnlyMp4(file);
+      extracted = await extractAudioOnlyMp4(file, 0);
       stats.extracted = extracted.blob.size;
       stats.audioBytes = extracted.audioBytes;
       stats.chunks = extracted.chunks;
       stats.calls = extracted.calls;
       stats.codec = extracted.codec;
+      stats.tracks = extracted.tracks.join("+");
       stats.extractMs = extracted.ms;
       if (extracted.kept < 1) { stats.kept = extracted.kept; stats.cutInfo = extracted.cutInfo; }
     } catch (err) {
@@ -3091,26 +3108,44 @@
         throw e;
       }
     }
-    const src = extracted ? extracted.blob : file;
     if (onStage) onStage("decode");
 
-    // 1) 오프라인 컨텍스트 — 사용자 제스처 없이도 되고 메모리가 작다
     let audio = null, ctx = null, borrowed = false;
-    const off = newOfflineCtx();
-    audio = await tryDecode(off, src, "offline", fails);
-    if (!audio) releaseCtx(off);
-
-    // 2) 클릭 직후 열어 둔 AudioContext 재사용(iOS 제스처 컨텍스트 유지) 또는 새로
-    if (!audio) {
+    // 추출본 하나를 두 컨텍스트로 디코딩해 본다
+    const decodeSrc = async (src, tagSuffix) => {
+      // 1) 오프라인 컨텍스트 — 사용자 제스처 없이도 되고 메모리가 작다
+      const off = newOfflineCtx();
+      let a = await tryDecode(off, src, "offline" + tagSuffix, fails);
+      if (a) return a;
+      releaseCtx(off);
+      // 2) 클릭 직후 열어 둔 AudioContext 재사용(iOS 제스처 컨텍스트 유지) 또는 새로
       const shared = useCtx && useCtx.state !== "closed" ? useCtx : null;
-      ctx = shared || newAudioCtx();
-      borrowed = !!shared;
-      audio = await tryDecode(ctx, src, "audio", fails);
-      if (!audio) { if (!borrowed) releaseCtx(ctx); ctx = null; }
+      const c = shared || newAudioCtx();
+      a = await tryDecode(c, src, "audio" + tagSuffix, fails);
+      if (a) { ctx = c; borrowed = !!shared; return a; }
+      if (!shared) releaseCtx(c);
+      return null;
+    };
+    if (extracted) {
+      const tracks = extracted.tracks;
+      if (tracks.length > 1 || tracks[0] !== "mp4a") fails.push("tracks:" + tracks.join("+"));
+      audio = await decodeSrc(extracted.blob, tracks.length > 1 ? "[" + tracks[0] + "]" : "");
+      // 첫 트랙이 안 풀리면 다음 오디오 트랙으로 (공간 음향 APAC 옆의 AAC 등)
+      for (let k = 1; !audio && k < tracks.length; k++) {
+        try {
+          const ex = await extractAudioOnlyMp4(file, k);
+          audio = await decodeSrc(ex.blob, "[" + tracks[k] + "]");
+          if (audio) { stats.codec = ex.codec; stats.track = k; extracted = ex; }
+        } catch (err) {
+          fails.push("extract[" + tracks[k] + "]:" + errCode(err));
+        }
+      }
+    } else {
+      audio = await decodeSrc(file, "");
     }
 
-    // 3) 추출본이 거부됐다면 원본 파일 통째로 — Safari 의 AVFoundation 이 가장 잘 아는 형식
-    if (!audio && src !== file && file.size <= AUDIO_FALLBACK_MAX) {
+    // 3) 추출본이 모두 거부됐다면 원본 파일 통째로 — Safari 의 AVFoundation 이 가장 잘 아는 형식
+    if (!audio && extracted && file.size <= AUDIO_FALLBACK_MAX) {
       const shared = useCtx && useCtx.state !== "closed" ? useCtx : null;
       const whole = shared || newAudioCtx();
       audio = await tryDecode(whole, file, "whole", fails);
@@ -3817,7 +3852,10 @@
   }
 
   // 소리를 읽지 못한 이유 — 사용자에게 그대로 보여 준다
-  function failReason(code) {
+  function failReason(code, detail) {
+    // 오디오 트랙이 공간 음향(APAC)뿐인 아이폰 영상 — 브라우저가 풀 수 있는 트랙이 없다
+    const tm = /tracks:([^,]+)/.exec(detail || "");
+    if (tm && tm[1].split("+").every((c) => c === "apac")) return "공간 음향(APAC)으로만 녹음돼 브라우저가 소리를 못 읽음";
     if (code === "too-large") return "350MB가 넘는 파일인데 MP4/MOV 구조를 읽지 못해 건너뜀";
     if (code === "no-audio") return "오디오 트랙이 없음";
     if (code === "fragmented") return "쪼개 저장된 MP4";
@@ -3882,7 +3920,7 @@
           const code = errCode(err);
           // 진짜 원인(extract:fragmented 등)도 함께 보여 줘야 고칠 수 있다
           const detail = (err && err.detail) ? " · " + err.detail : "";
-          failures.push(f.name + " (" + failReason(code) + " · " + code + detail + ")");
+          failures.push(f.name + " (" + failReason(code, err && err.detail) + " · " + code + detail + ")");
           state.lastAudioFails.push({ name: f.name, code: code, detail: (err && err.detail) || "" });
           setScanProgress(i / N, (i + 1) + "/" + N + " 쿼터 소리를 읽지 못함");
           await nextFrame();
